@@ -54,7 +54,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] Multi-pattern match states
 
 ## 7. Literals and prefilters
-- [ ] Literal extraction from HIR: prefix, suffix and inner literal sequences
+- [x] Literal extraction from HIR: prefix, suffix and inner literal sequences
 - [x] SIMD `memchr` / `memchr2` / `memchr3` and `memrchr` (`@Vector`, scalar fallback)
 - [x] `memmem` substring search (two-way + SIMD rare-byte heuristic)
 - [x] Teddy: SIMD multi-literal search for small literal sets

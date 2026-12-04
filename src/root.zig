@@ -4,6 +4,7 @@ pub const unicode = @import("unicode/unicode.zig");
 pub const syntax = @import("syntax/syntax.zig");
 pub const core = @import("core.zig");
 pub const nfa = @import("nfa/nfa.zig");
+pub const literal = @import("literal/literal.zig");
 pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
 pub const engine = struct {
     pub const pikevm = @import("engine/pikevm.zig");
@@ -45,4 +46,5 @@ test {
     _ = @import("regex.zig");
     _ = @import("meta/meta.zig");
     _ = @import("prefilter/prefilter.zig");
+    _ = @import("literal/literal.zig");
 }
