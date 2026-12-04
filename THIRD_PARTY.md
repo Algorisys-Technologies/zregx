@@ -55,8 +55,8 @@ zregx follows the design of the Rust `regex` crates
 (https://github.com/rust-lang/regex). Several modules are close ports and
 say so in their header comment: the parser, HIR translator and interval sets
 (`src/syntax/`), the Thompson NFA compiler and UTF-8 sequence splitting
-(`src/nfa/`, `src/util/utf8.zig`), the look-around matcher, the PikeVM and
-the empty-match handling. The test data in `testdata/rust/` is copied from
+(`src/nfa/`, `src/util/utf8.zig`), the look-around matcher, the PikeVM, the bounded backtracker,
+the one-pass DFA, the lazy DFA and the empty-match handling. The test data in `testdata/rust/` is copied from
 `rust-lang/regex/testdata` (TOML format defined by `regex-test`).
 
 Those crates are dual-licensed MIT or Apache-2.0. zregx uses them under

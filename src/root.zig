@@ -8,6 +8,8 @@ pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
 pub const engine = struct {
     pub const pikevm = @import("engine/pikevm.zig");
     pub const lazy = @import("engine/lazy.zig");
+    pub const backtrack = @import("engine/backtrack.zig");
+    pub const onepass = @import("engine/onepass.zig");
 };
 
 const regex = @import("regex.zig");
@@ -36,5 +38,7 @@ test {
     _ = @import("nfa/nfa.zig");
     _ = @import("engine/pikevm.zig");
     _ = @import("engine/lazy.zig");
+    _ = @import("engine/backtrack.zig");
+    _ = @import("engine/onepass.zig");
     _ = @import("regex.zig");
 }

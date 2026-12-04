@@ -43,8 +43,8 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] `escape()` for literal text
 
 ## 5. Faster NFA engines
-- [ ] Bounded backtracker (visited-set bounded, small inputs, captures)
-- [ ] One-pass DFA (anchored searches with captures in one pass)
+- [x] Bounded backtracker (visited-set bounded, small inputs, captures)
+- [x] One-pass DFA (anchored searches with captures in one pass)
 
 ## 6. Lazy DFA
 - [x] Byte classes (alphabet compression)
