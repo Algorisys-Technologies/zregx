@@ -55,10 +55,10 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 
 ## 7. Literals and prefilters
 - [ ] Literal extraction from HIR: prefix, suffix and inner literal sequences
-- [ ] SIMD `memchr` / `memchr2` / `memchr3` and `memrchr` (`@Vector`, scalar fallback)
-- [ ] `memmem` substring search (two-way + SIMD rare-byte heuristic)
-- [ ] Teddy: SIMD multi-literal search for small literal sets
-- [ ] Aho-Corasick (NFA + DFA forms, leftmost-first and overlapping)
+- [x] SIMD `memchr` / `memchr2` / `memchr3` and `memrchr` (`@Vector`, scalar fallback)
+- [x] `memmem` substring search (two-way + SIMD rare-byte heuristic)
+- [x] Teddy: SIMD multi-literal search for small literal sets
+- [x] Aho-Corasick (NFA + DFA forms, leftmost-first and overlapping)
 - [ ] Prefilter interface with effectiveness tracking (turn off when useless)
 
 ## 8. Meta engine

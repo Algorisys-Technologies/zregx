@@ -41,4 +41,5 @@ test {
     _ = @import("engine/backtrack.zig");
     _ = @import("engine/onepass.zig");
     _ = @import("regex.zig");
+    _ = @import("prefilter/prefilter.zig");
 }
