@@ -5,6 +5,9 @@ pub const syntax = @import("syntax/syntax.zig");
 pub const core = @import("core.zig");
 pub const nfa = @import("nfa/nfa.zig");
 pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
+pub const engine = struct {
+    pub const pikevm = @import("engine/pikevm.zig");
+};
 
 const regex = @import("regex.zig");
 pub const Regex = regex.Regex;
