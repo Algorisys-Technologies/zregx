@@ -12,6 +12,8 @@ pub const engine = struct {
     pub const onepass = @import("engine/onepass.zig");
 };
 
+pub const meta = @import("meta/meta.zig");
+
 const regex = @import("regex.zig");
 pub const Regex = regex.Regex;
 pub const Options = regex.Options;
@@ -41,5 +43,6 @@ test {
     _ = @import("engine/backtrack.zig");
     _ = @import("engine/onepass.zig");
     _ = @import("regex.zig");
+    _ = @import("meta/meta.zig");
     _ = @import("prefilter/prefilter.zig");
 }

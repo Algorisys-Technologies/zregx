@@ -10,11 +10,12 @@ ideas of [Hyperscan](https://github.com/intel/hyperscan) /
 no libc and no C dependencies.
 
 > **Status: early development (0.0.1).** The syntax layer, Unicode support,
-> the Thompson NFA, the PikeVM and the public `Regex` API are done. They pass
-> the Rust `regex` test suite. The lazy DFA is done as an engine, but the
-> public `Regex` does not use it yet. Faster engines, prefilters and the
-> engine-selection layer are in progress. The API may change before 1.0.
-> See [todo.md](todo.md) for the roadmap.
+> the Thompson NFA, four matching engines (PikeVM, bounded backtracker,
+> one-pass DFA, lazy DFA) and the meta engine that routes between them are
+> done, and they pass the Rust `regex` test suite. The SIMD literal
+> searchers are done but not yet wired into searches; literal extraction is
+> in progress. The API may change before 1.0. See [todo.md](todo.md) for the
+> roadmap.
 
 ## Contents
 
@@ -283,10 +284,19 @@ pattern ─► Parser ─► AST ─► Translator ─► HIR ─► NFA compile
   a bounded cache. A forward scan finds where the match ends, and a reverse
   scan finds where it starts. If the cache thrashes, it gives up so a slower
   engine can take over. The give-up rule works like Rust's.
-- **In progress:** the bounded backtracker and one-pass DFA (faster capture
-  groups), SIMD prefilters (`memchr`, `memmem`, Teddy, Aho-Corasick), and the
-  meta engine. The meta engine will route each search to the fastest engine
-  that can answer it. Today `Regex` always uses the PikeVM.
+- **Bounded backtracker** (`src/engine/backtrack.zig`). Backtracking with a
+  visited set of (state, position) pairs, so it stays linear. Fast for
+  capture groups on short spans.
+- **One-pass DFA** (`src/engine/onepass.zig`). For regexes where at most one
+  thread is alive at each step, it reports capture groups in one DFA pass.
+  Anchored searches only.
+- **Meta engine** (`src/meta/meta.zig`). `Regex` uses it. For match bounds it
+  runs the lazy DFA. For capture groups it uses the one-pass DFA when it
+  can; otherwise the lazy DFA finds the match and the backtracker or the
+  PikeVM finds the groups inside it. If an engine gives up, the next one
+  answers. The result is the same whichever engine answers.
+- **Prefilters** (`src/prefilter/`). SIMD `memchr`/`memmem`, Teddy and
+  Aho-Corasick. Built and tested, not yet used by the meta engine.
 
 ## Testing
 
@@ -306,9 +316,12 @@ answer it, for example captures on a DFA. Current results:
 
 | Engine | Pass | Fail | Skip |
 |---|---|---|---|
+| `Regex` (public API, meta engine) | 3507 | 0 | 77 |
+| Meta, lazy DFA off / starved cache / PikeVM only | 3507 each | 0 | 77 |
 | PikeVM | 3507 | 0 | 77 |
-| `Regex` (public API) | 3507 | 0 | 77 |
+| Bounded backtracker | 3399 | 0 | 185 |
 | Lazy DFA | 3026 | 0 | 558 |
+| One-pass DFA | 500 | 0 | 3084 |
 
 The skipped checks:
 
@@ -317,6 +330,14 @@ The skipped checks:
 - **Lazy DFA, in addition:** capture groups, and searches with a Unicode
   `\b` on non-ASCII text. A DFA can't answer those, so they go to an NFA
   engine.
+- **Backtracker, in addition:** overlapping and earliest-match searches,
+  which it doesn't support (as in Rust).
+- **One-pass DFA, in addition:** regexes that aren't one-pass, and
+  unanchored searches.
+
+The "starved" meta variant gives the lazy DFA the smallest cache it
+accepts, so it clears and gives up constantly; that run checks that every
+fallback gives the same answers.
 
 Randomized differential tests also check that each engine agrees with the
 PikeVM.
@@ -330,7 +351,9 @@ src/core.zig          PatternID, Span, Match, Input, MatchKind, PatternSet
 src/syntax/           parser, AST, HIR, translator, interval sets, errors
 src/unicode/          generated UCD tables (do not edit) + lookups
 src/nfa/              Thompson NFA compiler
-src/engine/           PikeVM, lazy DFA (backtracker, one-pass in progress)
+src/engine/           PikeVM, bounded backtracker, one-pass DFA, lazy DFA
+src/meta/             meta engine: picks an engine per search
+src/prefilter/        SIMD memchr/memmem, Teddy, Aho-Corasick
 src/util/             UTF-8 helpers, look-around matcher, sparse sets
 tests/                test-suite harness and per-engine adapters
 testdata/rust/        vendored Rust regex test suite (MIT)

@@ -79,6 +79,9 @@ pub const Config = struct {
     /// "Poor progress": fewer haystack bytes than this per cached state,
     /// since the last clear. null: give up as soon as the clear count is hit.
     minimum_bytes_per_state: ?usize = 10,
+    /// If `cache_capacity` is below the minimum the DFA needs, raise it to
+    /// that minimum instead of failing with `error.CacheTooSmall`.
+    skip_cache_capacity_check: bool = false,
 };
 
 /// What precedes the search start; it selects the start state.
@@ -175,7 +178,10 @@ pub const LazyDFA = struct {
         }
         if (lt != '\r' and lt != '\n') dfa.start_map[lt] = .custom_line_terminator;
 
-        if (config.cache_capacity < dfa.minimumCacheCapacity()) return error.CacheTooSmall;
+        if (config.cache_capacity < dfa.minimumCacheCapacity()) {
+            if (!config.skip_cache_capacity_check) return error.CacheTooSmall;
+            dfa.config.cache_capacity = dfa.minimumCacheCapacity();
+        }
         return dfa;
     }
 

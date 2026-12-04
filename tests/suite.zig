@@ -8,6 +8,7 @@ test {
     _ = @import("suite_backtrack.zig");
     _ = @import("suite_onepass.zig");
     _ = @import("suite_lazy.zig");
+    _ = @import("suite_meta.zig");
 }
 
 const PikeVMAdapter = struct {

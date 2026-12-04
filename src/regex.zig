@@ -7,7 +7,7 @@ const std = @import("std");
 const core = @import("core.zig");
 const syntax = @import("syntax/syntax.zig");
 const nfa_mod = @import("nfa/nfa.zig");
-const pikevm_mod = @import("engine/pikevm.zig");
+const meta_mod = @import("meta/meta.zig");
 
 const Allocator = std.mem.Allocator;
 pub const Match = core.Match;
@@ -55,8 +55,9 @@ pub const CompileError = error{
 
 pub const Regex = struct {
     gpa: Allocator,
-    nfa: *nfa_mod.NFA,
-    pikevm: pikevm_mod.PikeVM,
+    meta: *meta_mod.Meta,
+    /// The forward NFA (owned by `meta`): pattern and group metadata.
+    nfa: *const nfa_mod.NFA,
     utf8: bool,
 
     /// Compile one pattern.
@@ -90,12 +91,11 @@ pub const Regex = struct {
                 error.OutOfMemory => return error.OutOfMemory,
             };
         }
-        const nfa = try gpa.create(nfa_mod.NFA);
-        errdefer gpa.destroy(nfa);
-        nfa.* = nfa_mod.compile(gpa, hirs, .{
+        const meta = meta_mod.Meta.create(gpa, hirs, .{
+            .match_kind = opts.match_kind,
             .utf8 = opts.utf8,
             .line_terminator = opts.line_terminator,
-            .size_limit = opts.size_limit,
+            .nfa_size_limit = opts.size_limit,
         }) catch |e| switch (e) {
             error.NfaTooBig, error.TooManyPatterns => {
                 if (opts.diagnostic) |d| d.* = .{ .kind = .nfa_too_big, .span = .{ .start = 0, .end = 0 } };
@@ -103,21 +103,15 @@ pub const Regex = struct {
             },
             error.OutOfMemory => return error.OutOfMemory,
         };
-        return .{
-            .gpa = gpa,
-            .nfa = nfa,
-            .pikevm = .{ .nfa = nfa, .match_kind = opts.match_kind },
-            .utf8 = opts.utf8,
-        };
+        return .{ .gpa = gpa, .meta = meta, .nfa = &meta.nfa, .utf8 = opts.utf8 };
     }
 
     pub fn deinit(self: *Regex) void {
-        self.nfa.deinit();
-        self.gpa.destroy(self.nfa);
+        self.meta.destroy();
     }
 
     pub fn createCache(self: *const Regex, gpa: Allocator) Allocator.Error!Cache {
-        return .{ .pikevm = try self.pikevm.createCache(gpa) };
+        return .{ .meta = try self.meta.createCache(gpa) };
     }
 
     /// Allocate a `Captures` sized for this regex.
@@ -146,8 +140,7 @@ pub const Regex = struct {
     }
 
     pub fn isMatchInput(self: *const Regex, cache: *Cache, input: Input) bool {
-        var slots: [0]?usize = .{};
-        return self.pikevm.searchSlots(&cache.pikevm, input.withEarliest(true), &slots) != null;
+        return self.meta.isMatch(&cache.meta, input);
     }
 
     /// The leftmost match.
@@ -158,19 +151,7 @@ pub const Regex = struct {
     /// The first match in `input.span`, honoring `input.anchored` and
     /// `input.earliest`.
     pub fn search(self: *const Regex, cache: *Cache, input: Input) ?Match {
-        var buf: [64]?usize = undefined;
-        const n = self.nfa.group_info.implicitSlotLen();
-        if (n <= buf.len) {
-            const slots = buf[0..n];
-            @memset(slots, null);
-            const pid = self.pikevm.searchSlots(&cache.pikevm, input, slots) orelse return null;
-            return .{ .pattern = pid, .span = .{ .start = slots[2 * pid].?, .end = slots[2 * pid + 1].? } };
-        }
-        const slots = cache.pikevm.gpa.alloc(?usize, n) catch @panic("out of memory");
-        defer cache.pikevm.gpa.free(slots);
-        @memset(slots, null);
-        const pid = self.pikevm.searchSlots(&cache.pikevm, input, slots) orelse return null;
-        return .{ .pattern = pid, .span = .{ .start = slots[2 * pid].?, .end = slots[2 * pid + 1].? } };
+        return self.meta.search(&cache.meta, input);
     }
 
     /// Fill `caps` with the leftmost match and its groups. Returns false
@@ -181,14 +162,14 @@ pub const Regex = struct {
 
     pub fn searchCaptures(self: *const Regex, cache: *Cache, input: Input, caps: *Captures) bool {
         @memset(caps.slots, null);
-        caps.pattern = self.pikevm.searchSlots(&cache.pikevm, input, caps.slots);
+        caps.pattern = self.meta.searchSlots(&cache.meta, input, caps.slots);
         return caps.pattern != null;
     }
 
     /// Which patterns match anywhere in `input`. With `MatchKind.all` this
     /// finds every pattern; with leftmost-first it stops at the first.
     pub fn whichMatches(self: *const Regex, cache: *Cache, input: Input, set: *core.PatternSet) void {
-        self.pikevm.whichOverlappingMatches(&cache.pikevm, input, set);
+        self.meta.whichOverlappingMatches(&cache.meta, input, set);
     }
 
     /// Iterate over successive non-overlapping matches.
@@ -254,11 +235,12 @@ pub const Regex = struct {
     }
 };
 
+/// Scratch memory for searches. Not thread-safe: one per thread.
 pub const Cache = struct {
-    pikevm: pikevm_mod.Cache,
+    meta: meta_mod.Cache,
 
     pub fn deinit(self: *Cache) void {
-        self.pikevm.deinit();
+        self.meta.deinit();
     }
 };
 

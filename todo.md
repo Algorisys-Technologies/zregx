@@ -63,8 +63,8 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 
 ## 8. Meta engine
 - [ ] Strategy selection: pure literal, prefilter + engine, reverse suffix, reverse inner, anchored
-- [ ] Engine chain: one-pass → backtracker → lazy DFA → PikeVM fallbacks
-- [ ] Unified `Regex` built on meta with the same API as phase 4
+- [x] Engine chain: one-pass → backtracker → lazy DFA → PikeVM fallbacks
+- [x] Unified `Regex` built on meta with the same API as phase 4
 
 ## 9. Multi-pattern
 - [ ] `RegexSet`: which patterns match, in one scan
