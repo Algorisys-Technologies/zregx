@@ -67,7 +67,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] Unified `Regex` built on meta with the same API as phase 4
 
 ## 9. Multi-pattern
-- [ ] `RegexSet`: which patterns match, in one scan
+- [x] `RegexSet`: which patterns match, in one scan
 - [ ] Per-pattern matches and captures (`MatchKind.all`, overlapping matches)
 - [ ] Callback match reporting with early stop (Hyperscan style)
 

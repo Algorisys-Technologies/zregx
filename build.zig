@@ -39,6 +39,26 @@ pub fn build(b: *std.Build) void {
     const unit_step = b.step("test-unit", "Run unit tests only");
     unit_step.dependOn(&run_unit.step);
 
+    // Throughput benchmark, always optimized: zig build bench [-- <filter>]
+    const bench_lib = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+    });
+    const bench_exe = b.addExecutable(.{
+        .name = "zregx-bench",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/bench.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{.{ .name = "zregx", .module = bench_lib }},
+        }),
+    });
+    const run_bench = b.addRunArtifact(bench_exe);
+    run_bench.addPassthruArgs();
+    const bench_step = b.step("bench", "Run the throughput benchmark (ReleaseFast)");
+    bench_step.dependOn(&run_bench.step);
+
     // Regenerate Unicode tables: zig build gen-unicode -- <ucd-dir>
     const gen = b.addExecutable(.{
         .name = "gen-unicode",

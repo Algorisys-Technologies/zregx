@@ -30,6 +30,9 @@ pub const PatternID = regex.PatternID;
 pub const PatternSet = core.PatternSet;
 pub const escape = regex.escape;
 
+/// Match many patterns in one scan and report which ones match.
+pub const RegexSet = @import("set/set.zig").RegexSet;
+
 test {
     _ = @import("syntax/parser.zig");
     _ = @import("syntax/interval.zig");
@@ -45,6 +48,7 @@ test {
     _ = @import("engine/onepass.zig");
     _ = @import("regex.zig");
     _ = @import("meta/meta.zig");
+    _ = @import("set/set.zig");
     _ = @import("prefilter/prefilter.zig");
     _ = @import("literal/literal.zig");
 }

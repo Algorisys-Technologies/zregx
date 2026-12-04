@@ -171,6 +171,27 @@ const m = re.search(&cache, in);
 The span limits where a match can be. Assertions still see the whole
 haystack. For example, `\b` at `span.start` looks at the byte before it.
 
+### Many patterns at once: `RegexSet`
+
+`RegexSet` compiles many patterns into one automaton and reports which of
+them match, in a single scan:
+
+```zig
+var set = try zregx.RegexSet.compile(gpa, &.{ "\\w+", "\\d+", "foo", "bar" }, .{});
+defer set.deinit();
+var cache = try set.createCache(gpa);
+defer cache.deinit();
+var found = try set.createPatternSet(gpa);
+defer found.deinit(gpa);
+
+set.matches(&cache, "foobar", &found);
+// found.contains(0) and found.contains(2) and found.contains(3); not 1
+```
+
+`matchesInput` takes an `Input` for sub-spans and anchored scans. A set
+says which patterns match, not where; use `Regex.compileMany` for match
+positions.
+
 ### Replacing, splitting and escaping
 
 - `replace`, `replaceAll` and `replaceN(…, limit)` return a new slice that
@@ -316,7 +337,10 @@ a shared and busy x86-64 machine (AVX2). Throughput of `findIter`:
 
 Patterns whose literal is not at the start (`[a-z]+ing`) don't benefit yet;
 the reverse-suffix and reverse-inner strategies on the roadmap address
-that. A proper benchmark suite (`zig build bench`, rebar) comes later.
+that. Run `zig build bench` (always ReleaseFast) for the current numbers on a
+generated 8 MiB corpus; `zig build bench -- <substring>` runs a subset. A
+[rebar](https://github.com/BurntSushi/rebar) engine definition, for direct
+comparison with Rust, PCRE2, RE2 and Hyperscan, comes later.
 
 ## Testing
 
@@ -325,6 +349,7 @@ zig build test                        # unit tests + the Rust regex suite, all e
 zig build test -Dsuite-filter=/       # same, and print pass/fail/skip per engine
 zig build test -Dsuite-filter=fowler  # run only suite tests whose group/name contain "fowler"
 zig build test-unit                   # unit tests only
+zig build bench                       # throughput benchmark (ReleaseFast)
 zig build gen-unicode -- <ucd-dir>    # regenerate src/unicode/tables.zig from the UCD
 ```
 
@@ -374,11 +399,14 @@ src/unicode/          generated UCD tables (do not edit) + lookups
 src/nfa/              Thompson NFA compiler
 src/engine/           PikeVM, bounded backtracker, one-pass DFA, lazy DFA
 src/meta/             meta engine: picks an engine per search
+src/set/              RegexSet (which patterns match)
+src/literal/          literal extraction from HIR
 src/prefilter/        SIMD memchr/memmem, Teddy, Aho-Corasick
 src/util/             UTF-8 helpers, look-around matcher, sparse sets
 tests/                test-suite harness and per-engine adapters
 testdata/rust/        vendored Rust regex test suite (MIT)
 tools/                Unicode table generator, TOML→JSON converter
+bench/                throughput benchmark (zig build bench)
 ```
 
 [CLAUDE.md](CLAUDE.md) (also `AGENTS.md`) has the design rules and
