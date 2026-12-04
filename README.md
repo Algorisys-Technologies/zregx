@@ -12,10 +12,11 @@ no libc and no C dependencies.
 > **Status: early development (0.0.1).** The syntax layer, Unicode support,
 > the Thompson NFA, four matching engines (PikeVM, bounded backtracker,
 > one-pass DFA, lazy DFA) and the meta engine that routes between them are
-> done, and they pass the Rust `regex` test suite. The SIMD literal
-> searchers are done but not yet wired into searches; literal extraction is
-> in progress. The API may change before 1.0. See [todo.md](todo.md) for the
-> roadmap.
+> done, and they pass the Rust `regex` test suite. Prefix literals feed SIMD
+> literal searchers that skip ahead in the haystack. Next: the reverse-suffix
+> and reverse-inner strategies for patterns whose literal is not at the start,
+> multi-pattern sets, streaming. The API may change before 1.0. See
+> [todo.md](todo.md) for the roadmap.
 
 ## Contents
 
@@ -295,8 +296,27 @@ pattern ─► Parser ─► AST ─► Translator ─► HIR ─► NFA compile
   can; otherwise the lazy DFA finds the match and the backtracker or the
   PikeVM finds the groups inside it. If an engine gives up, the next one
   answers. The result is the same whichever engine answers.
-- **Prefilters** (`src/prefilter/`). SIMD `memchr`/`memmem`, Teddy and
-  Aho-Corasick. Built and tested, not yet used by the meta engine.
+- **Literals and prefilters** (`src/literal/`, `src/prefilter/`). The meta
+  engine extracts the literals every match must start with and searches for
+  them with SIMD `memchr`/`memmem`, Teddy or Aho-Corasick. The lazy DFA jumps
+  to the next candidate whenever no match is in progress. A pattern that is
+  only literals (no groups or assertions) skips the regex engines entirely.
+
+## Performance
+
+Early numbers, from a 4 MiB haystack of English-like words, ReleaseFast, on
+a shared and busy x86-64 machine (AVX2). Throughput of `findIter`:
+
+| Pattern | PikeVM only | Meta engine | Meta + literals |
+|---|---|---|---|
+| `Sherlock Holmes` (no match) | 31 MB/s | 418 MB/s | 11.5 GB/s |
+| `(?i)sherlock\|holmes` (no match) | 19 MB/s | 429 MB/s | 11.7 GB/s |
+| `Lon[a-z]+` (57k matches) | 33 MB/s | 339 MB/s | 767 MB/s |
+| `[a-z]+ing` (57k matches) | 21 MB/s | 344 MB/s | 313 MB/s |
+
+Patterns whose literal is not at the start (`[a-z]+ing`) don't benefit yet;
+the reverse-suffix and reverse-inner strategies on the roadmap address
+that. A proper benchmark suite (`zig build bench`, rebar) comes later.
 
 ## Testing
 
@@ -318,6 +338,7 @@ answer it, for example captures on a DFA. Current results:
 |---|---|---|---|
 | `Regex` (public API, meta engine) | 3507 | 0 | 77 |
 | Meta, lazy DFA off / starved cache / PikeVM only | 3507 each | 0 | 77 |
+| Meta vs PikeVM-only, 9,000 random literal-heavy searches | all agree | 0 | — |
 | PikeVM | 3507 | 0 | 77 |
 | Bounded backtracker | 3399 | 0 | 185 |
 | Lazy DFA | 3026 | 0 | 558 |

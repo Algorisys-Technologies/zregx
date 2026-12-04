@@ -30,6 +30,7 @@ const nfa_mod = @import("../nfa/nfa.zig");
 const hir = @import("../syntax/hir.zig");
 const SparseSet = @import("../util/sparse_set.zig").SparseSet;
 const utf8 = @import("../util/utf8.zig");
+const Prefilter = @import("../prefilter/prefilter.zig").Prefilter;
 
 const Allocator = std.mem.Allocator;
 const NFA = nfa_mod.NFA;
@@ -47,8 +48,11 @@ pub const LazyStateID = u32;
 const tag_unknown: u32 = 1 << 31;
 const tag_dead: u32 = 1 << 30;
 const tag_quit: u32 = 1 << 29;
+/// An unanchored start state. Only set when a prefilter may be used, so
+/// the search can jump ahead while nothing is in progress.
+const tag_start: u32 = 1 << 28;
 const tag_match: u32 = 1 << 27;
-const tag_any: u32 = tag_unknown | tag_dead | tag_quit | tag_match;
+const tag_any: u32 = tag_unknown | tag_dead | tag_quit | tag_start | tag_match;
 const offset_mask: u32 = (1 << 27) - 1;
 
 const unknown_id: u32 = tag_unknown;
@@ -221,11 +225,15 @@ pub const LazyDFA = struct {
 
     /// Forward search: the end of the leftmost match (leftmost-first), or the
     /// first match end seen when `input.earliest` is set.
-    pub fn searchFwd(self: *const LazyDFA, cache: *Cache, input: Input) Error!?HalfMatch {
+    ///
+    /// `pre`, if given, must report a literal that every match starts with
+    /// (see `src/literal/`). It is used only for unanchored searches.
+    pub fn searchFwd(self: *const LazyDFA, cache: *Cache, input: Input, pre: ?*const Prefilter) Error!?HalfMatch {
         std.debug.assert(!self.nfa.reverse);
-        const hm = (try self.searchFwdImp(cache, input)) orelse return null;
+        const p = if (input.anchored.isAnchored() or self.nfa.always_anchored) null else pre;
+        const hm = (try self.searchFwdImp(cache, input, p)) orelse return null;
         if (!(self.nfa.has_empty and self.nfa.utf8)) return hm;
-        return self.skipSplits(cache, input, hm, true);
+        return self.skipSplits(cache, input, hm, true, p);
     }
 
     /// Reverse search with a reverse NFA: the start of the match that ends at
@@ -234,12 +242,12 @@ pub const LazyDFA = struct {
         std.debug.assert(self.nfa.reverse);
         const hm = (try self.searchRevImp(cache, input)) orelse return null;
         if (!(self.nfa.has_empty and self.nfa.utf8)) return hm;
-        return self.skipSplits(cache, input, hm, false);
+        return self.skipSplits(cache, input, hm, false, null);
     }
 
     /// Empty matches must not split a codepoint; re-run past the split.
     /// Same rules as `util/empty.zig`, with error propagation.
-    fn skipSplits(self: *const LazyDFA, cache: *Cache, input: Input, first: HalfMatch, forward: bool) Error!?HalfMatch {
+    fn skipSplits(self: *const LazyDFA, cache: *Cache, input: Input, first: HalfMatch, forward: bool, pre: ?*const Prefilter) Error!?HalfMatch {
         if (input.anchored.isAnchored()) {
             return if (input.isCharBoundary(first.offset)) first else null;
         }
@@ -249,7 +257,7 @@ pub const LazyDFA = struct {
             if (forward) {
                 in.span.start += 1;
                 if (in.span.start > in.span.end) return null;
-                hm = (try self.searchFwdImp(cache, in)) orelse return null;
+                hm = (try self.searchFwdImp(cache, in, pre)) orelse return null;
             } else {
                 if (in.span.end == 0 or in.span.end - 1 < in.span.start) return null;
                 in.span.end -= 1;
@@ -259,27 +267,25 @@ pub const LazyDFA = struct {
         return hm;
     }
 
-    fn searchFwdImp(self: *const LazyDFA, cache: *Cache, input: Input) Error!?HalfMatch {
+    fn searchFwdImp(self: *const LazyDFA, cache: *Cache, input: Input, pre: ?*const Prefilter) Error!?HalfMatch {
         if (input.isDone()) return null;
         const hay = input.haystack;
         cache.progress_start = input.start();
         defer cache.progress_end(input.end());
 
-        const start_kind: Start = if (input.start() == 0) .text else blk: {
-            const b = hay[input.start() - 1];
-            // The look-behind byte decides the start state, so a quit byte
-            // there makes the search quit too.
-            if (self.quit_class[self.classes[b]]) return error.Quit;
-            break :blk self.start_map[b];
-        };
-        var sid = (try self.startState(cache, input.anchored, start_kind)) orelse return null;
+        var at = input.start();
+        const end = input.end();
+        if (pre) |p| {
+            // Every match starts with a literal: skip to the first one.
+            const sp = p.find(hay, .{ .start = at, .end = end }) orelse return null;
+            at = sp.start;
+        }
+        var sid = (try self.startFwd(cache, input, at, pre != null)) orelse return null;
         if (sid & tag_dead != 0) return null;
 
         var mat: ?HalfMatch = null;
-        var at = input.start();
-        const end = input.end();
         const classes = &self.classes;
-        while (at < end) : (at += 1) {
+        while (at < end) {
             const prev = sid;
             sid = cache.trans.items[(prev & offset_mask) + classes[hay[at]]];
             if (sid & tag_any != 0) {
@@ -294,8 +300,20 @@ pub const LazyDFA = struct {
                     return mat;
                 } else if (sid & tag_quit != 0) {
                     return error.Quit;
+                } else if (sid & tag_start != 0 and mat == null) {
+                    // Back at the start with nothing in progress: no match
+                    // starts before the next literal.
+                    if (pre) |p| {
+                        const sp = p.find(hay, .{ .start = at, .end = end }) orelse return null;
+                        if (sp.start > at) {
+                            at = sp.start;
+                            sid = (try self.startFwd(cache, input, at, true)) orelse return null;
+                            continue;
+                        }
+                    }
                 }
             }
+            at += 1;
         }
         // The delayed match at the end: transition on the byte after the
         // span, or on end-of-input.
@@ -387,6 +405,27 @@ pub const LazyDFA = struct {
     }
 
     // ---- start states ----------------------------------------------------
+
+    /// The start state for a forward search that begins at `at`.
+    fn startFwd(self: *const LazyDFA, cache: *Cache, input: Input, at: usize, tag: bool) Error!?u32 {
+        const hay = input.haystack;
+        const kind: Start = if (at == 0) .text else blk: {
+            const b = hay[at - 1];
+            // The look-behind byte decides the start state, so a quit byte
+            // there makes the search quit too.
+            if (self.quit_class[self.classes[b]]) return error.Quit;
+            break :blk self.start_map[b];
+        };
+        const sid = (try self.startState(cache, input.anchored, kind)) orelse return null;
+        if (!tag or input.anchored != .no or sid & (tag_dead | tag_match | tag_start) != 0) return sid;
+        // Tag it so the search loop notices when it returns here. Earlier
+        // transitions into the untagged ID stay valid, just untagged.
+        const tagged = sid | tag_start;
+        cache.starts[@backingInt(kind)] = tagged;
+        const index = (sid & offset_mask) >> self.stride2;
+        cache.map.getPtr(cache.states.items[index]).?.* = tagged;
+        return tagged;
+    }
 
     fn startState(self: *const LazyDFA, cache: *Cache, anchored: core.Anchored, kind: Start) Error!?u32 {
         const mode: usize, const nfa_start: StateID = switch (anchored) {
@@ -881,8 +920,8 @@ pub const LazyRegex = struct {
     }
 
     /// The leftmost-first match. Errors mean "ask another engine".
-    pub fn search(self: *const LazyRegex, cache: *RegexCache, input: Input) Error!?core.Match {
-        const end = (try self.fwd.searchFwd(&cache.fwd, input)) orelse return null;
+    pub fn search(self: *const LazyRegex, cache: *RegexCache, input: Input, pre: ?*const Prefilter) Error!?core.Match {
+        const end = (try self.fwd.searchFwd(&cache.fwd, input, pre)) orelse return null;
         // An empty match at the start, or an anchored search, needs no
         // reverse scan.
         const anchored = input.anchored.isAnchored() or self.fwd.nfa.always_anchored;
@@ -896,8 +935,8 @@ pub const LazyRegex = struct {
         return .{ .pattern = end.pattern, .span = .{ .start = start.offset, .end = end.offset } };
     }
 
-    pub fn isMatch(self: *const LazyRegex, cache: *RegexCache, input: Input) Error!bool {
-        return (try self.fwd.searchFwd(&cache.fwd, input.withEarliest(true))) != null;
+    pub fn isMatch(self: *const LazyRegex, cache: *RegexCache, input: Input, pre: ?*const Prefilter) Error!bool {
+        return (try self.fwd.searchFwd(&cache.fwd, input.withEarliest(true), pre)) != null;
     }
 };
 
@@ -934,10 +973,10 @@ test "lazy dfa finds spans" {
     defer t.deinit(gpa);
     var cache = try t.re.createCache(gpa);
     defer cache.deinit();
-    const m = (try t.re.search(&cache, Input.init("we are singing loudly"))).?;
+    const m = (try t.re.search(&cache, Input.init("we are singing loudly"), null)).?;
     try testing.expectEqual(core.Span{ .start = 7, .end = 14 }, m.span);
-    try testing.expect(try t.re.isMatch(&cache, Input.init("ping")));
-    try testing.expect(!try t.re.isMatch(&cache, Input.init("pings")));
+    try testing.expect(try t.re.isMatch(&cache, Input.init("ping"), null));
+    try testing.expect(!try t.re.isMatch(&cache, Input.init("pings"), null));
 }
 
 test "lazy dfa quits on non-ascii with unicode word boundary" {
@@ -946,8 +985,8 @@ test "lazy dfa quits on non-ascii with unicode word boundary" {
     defer t.deinit(gpa);
     var cache = try t.re.createCache(gpa);
     defer cache.deinit();
-    try testing.expect(try t.re.isMatch(&cache, Input.init("a x b")));
-    try testing.expectError(error.Quit, t.re.isMatch(&cache, Input.init("\u{e9} y")));
+    try testing.expect(try t.re.isMatch(&cache, Input.init("a x b"), null));
+    try testing.expectError(error.Quit, t.re.isMatch(&cache, Input.init("\u{e9} y"), null));
 }
 
 test "lazy dfa clears a small cache and gives up" {
@@ -960,7 +999,7 @@ test "lazy dfa clears a small cache and gives up" {
     var hay: [20000]u8 = undefined;
     var prng = std.Random.DefaultPrng.init(1);
     for (&hay) |*b| b.* = if (prng.random().boolean()) 'a' else 'b';
-    try testing.expectError(error.GaveUp, t.re.isMatch(&cache, Input.init(&hay)));
+    try testing.expectError(error.GaveUp, t.re.isMatch(&cache, Input.init(&hay), null));
     try testing.expect(cache.fwd.clearCount() >= 3);
 
     // Without the give-up rule the search completes, clearing as it goes.
@@ -968,7 +1007,7 @@ test "lazy dfa clears a small cache and gives up" {
     defer t2.deinit(gpa);
     var cache2 = try t2.re.createCache(gpa);
     defer cache2.deinit();
-    try testing.expect(!try t2.re.isMatch(&cache2, Input.init(&hay)));
+    try testing.expect(!try t2.re.isMatch(&cache2, Input.init(&hay), null));
     try testing.expect(cache2.fwd.clearCount() > 3);
     try testing.expect(t2.re.fwd.fixedMemory() + cache2.fwd.memoryUsage() <= 64 * 1024);
 }
@@ -1035,7 +1074,7 @@ test "lazy dfa agrees with the pikevm on random patterns" {
             if (r.uintLessThan(u32, 4) == 0) in.anchored = .yes;
             var slots: [2]?usize = .{ null, null };
             const want = vm.searchSlots(&vcache, in, &slots);
-            const got = try re.search(&cache, in);
+            const got = try re.search(&cache, in, null);
             checked += 1;
             if ((want == null) != (got == null) or
                 (got != null and (got.?.span.start != slots[0].? or got.?.span.end != slots[1].?)))

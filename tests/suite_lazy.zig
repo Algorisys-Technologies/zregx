@@ -62,10 +62,10 @@ const LazyAdapter = struct {
     pub fn search(self: *LazyAdapter, in: h.Input, slots: []?usize) error{Unsupported}!?h.PatternID {
         if (slots.len > self.implicit_slots) return error.Unsupported;
         if (slots.len == 0) {
-            const hm = self.re.fwd.searchFwd(&self.cache.fwd, in) catch return error.Unsupported;
+            const hm = self.re.fwd.searchFwd(&self.cache.fwd, in, null) catch return error.Unsupported;
             return if (hm) |m| m.pattern else null;
         }
-        const m = (self.re.search(&self.cache, in) catch return error.Unsupported) orelse return null;
+        const m = (self.re.search(&self.cache, in, null) catch return error.Unsupported) orelse return null;
         slots[2 * m.pattern] = m.span.start;
         slots[2 * m.pattern + 1] = m.span.end;
         return m.pattern;

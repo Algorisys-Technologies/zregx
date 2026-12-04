@@ -12,6 +12,13 @@
 //!   else the PikeVM.
 //! * The PikeVM answers everything else. It always works.
 //!
+//! Literals speed this up. Every match must start with one of the
+//! pattern's prefix literals, so the lazy DFA jumps straight to the next
+//! literal (found with SIMD `memchr`, `memmem`, Teddy or Aho-Corasick)
+//! whenever nothing is in progress. If the pattern *is* a plain literal
+//! (or a set of them) with no groups or assertions, the literal search
+//! alone answers.
+//!
 //! Every engine gives the same answers (the test suite checks this), so
 //! the choice only affects speed.
 //!
@@ -25,6 +32,8 @@ const pikevm_mod = @import("../engine/pikevm.zig");
 const backtrack_mod = @import("../engine/backtrack.zig");
 const onepass_mod = @import("../engine/onepass.zig");
 const lazy_mod = @import("../engine/lazy.zig");
+const literal = @import("../literal/literal.zig");
+const Prefilter = @import("../prefilter/prefilter.zig").Prefilter;
 
 const Allocator = std.mem.Allocator;
 const NFA = nfa_mod.NFA;
@@ -49,6 +58,7 @@ pub const Config = struct {
     /// One-pass DFAs over this size are not built.
     onepass_size_limit: usize = 1 << 20,
     /// Engine switches, mostly for testing the fallbacks.
+    use_prefilter: bool = true,
     use_lazy: bool = true,
     use_onepass: bool = true,
     use_backtrack: bool = true,
@@ -57,7 +67,7 @@ pub const Config = struct {
 pub const BuildError = nfa_mod.Error;
 
 /// Which engine answered a search. For tests and diagnostics.
-pub const EngineKind = enum { pikevm, backtrack, onepass, lazy };
+pub const EngineKind = enum { pikevm, backtrack, onepass, lazy, literal };
 
 pub const Meta = struct {
     gpa: Allocator,
@@ -68,6 +78,10 @@ pub const Meta = struct {
     backtrack: ?backtrack_mod.BoundedBacktracker,
     onepass: ?onepass_mod.DFA,
     lazy: ?lazy_mod.LazyRegex,
+    /// Finds candidate match starts from the prefix literals.
+    prefilter: ?Prefilter,
+    /// The prefilter's matches *are* the regex's matches.
+    pure_literal: bool,
 
     /// Build every engine for `hirs`. The result holds pointers to itself,
     /// so it is heap-allocated; free it with `destroy`.
@@ -87,6 +101,8 @@ pub const Meta = struct {
             .backtrack = null,
             .onepass = null,
             .lazy = null,
+            .prefilter = null,
+            .pure_literal = false,
         };
         errdefer self.nfa.deinit();
         self.pikevm = .{ .nfa = &self.nfa, .match_kind = config.match_kind };
@@ -109,6 +125,11 @@ pub const Meta = struct {
             };
         }
         errdefer if (self.onepass) |*op| op.deinit();
+
+        if (config.use_prefilter and !self.nfa.always_anchored) {
+            try self.buildPrefilter(hirs);
+        }
+        errdefer if (self.prefilter) |*p| p.deinit(gpa);
 
         if (config.use_lazy) {
             self.nfarev = nfa_mod.compile(gpa, hirs, .{
@@ -136,10 +157,44 @@ pub const Meta = struct {
     }
 
     pub fn destroy(self: *Meta) void {
+        if (self.prefilter) |*p| p.deinit(self.gpa);
         if (self.onepass) |*op| op.deinit();
         if (self.nfarev) |*rev| rev.deinit();
         self.nfa.deinit();
         self.gpa.destroy(self);
+    }
+
+    /// Prefix literals of every pattern, as in Rust's
+    /// `util::prefilter::prefixes` and `Pre::from_prefixes`.
+    fn buildPrefilter(self: *Meta, hirs: []const syntax.Hir) Allocator.Error!void {
+        const gpa = self.gpa;
+        var seq = literal.Seq.empty();
+        defer seq.deinit(gpa);
+        const ex: literal.Extractor = .{ .kind = .prefix };
+        for (hirs) |*h| {
+            var one = try ex.extract(gpa, h);
+            defer one.deinit(gpa);
+            try seq.unionWith(gpa, &one);
+        }
+        switch (self.config.match_kind) {
+            .all => {
+                seq.sort();
+                seq.dedup(gpa);
+            },
+            .leftmost_first => try seq.optimizeForPrefixByPreference(gpa),
+        }
+        const bytes = (try seq.literalBytes(gpa)) orelse return;
+        defer gpa.free(bytes);
+        const pre = Prefilter.init(gpa, bytes, self.config.match_kind) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            // No usable literal searcher: search without one.
+            else => return,
+        };
+        self.prefilter = pre orelse return;
+        self.pure_literal = seq.isExact() and hirs.len == 1 and
+            hirs[0].props.explicit_captures_len == 0 and
+            hirs[0].props.look_set.isEmpty() and
+            self.config.match_kind == .leftmost_first;
     }
 
     fn hasExplicitGroups(self: *const Meta) bool {
@@ -179,10 +234,30 @@ pub const Meta = struct {
 
     // ---- searches --------------------------------------------------------
 
+    fn prefilterPtr(self: *const Meta) ?*const Prefilter {
+        return if (self.prefilter) |*p| p else null;
+    }
+
+    /// A pure-literal regex: the literal search is the whole answer.
+    fn searchLiteral(self: *const Meta, cache: *Cache, input: Input) ?Match {
+        cache.last_engine = .literal;
+        if (input.isDone()) return null;
+        const p = &self.prefilter.?;
+        const sp = switch (input.anchored) {
+            .no => p.find(input.haystack, input.span),
+            .yes => p.prefix(input.haystack, input.span),
+            .pattern => |pid| if (pid == 0) p.prefix(input.haystack, input.span) else null,
+        } orelse return null;
+        return .{ .pattern = 0, .span = sp };
+    }
+
     /// The leftmost match.
     pub fn search(self: *const Meta, cache: *Cache, input: Input) ?Match {
+        // A literal search reports the leftmost-first literal, not the
+        // earliest match end, so `earliest` searches use the engines.
+        if (self.pure_literal and !input.earliest) return self.searchLiteral(cache, input);
         if (self.lazy) |*lz| {
-            if (lz.search(&cache.lazy.?, input)) |m| {
+            if (lz.search(&cache.lazy.?, input, self.prefilterPtr())) |m| {
                 cache.last_engine = .lazy;
                 return m;
             } else |_| {}
@@ -192,8 +267,9 @@ pub const Meta = struct {
 
     pub fn isMatch(self: *const Meta, cache: *Cache, input: Input) bool {
         const in = input.withEarliest(true);
+        if (self.pure_literal) return self.searchLiteral(cache, in) != null;
         if (self.lazy) |*lz| {
-            if (lz.isMatch(&cache.lazy.?, in)) |yes| {
+            if (lz.isMatch(&cache.lazy.?, in, self.prefilterPtr())) |yes| {
                 cache.last_engine = .lazy;
                 return yes;
             } else |_| {}
@@ -213,7 +289,7 @@ pub const Meta = struct {
         }
         if (self.onepassFor(input) != null) return self.searchSlotsNofail(cache, input, slots);
         const lz = if (self.lazy) |*lz| lz else return self.searchSlotsNofail(cache, input, slots);
-        const m = (lz.search(&cache.lazy.?, input) catch return self.searchSlotsNofail(cache, input, slots)) orelse return null;
+        const m = (lz.search(&cache.lazy.?, input, self.prefilterPtr()) catch return self.searchSlotsNofail(cache, input, slots)) orelse return null;
         // Groups: search only the match, anchored to its pattern.
         const narrowed = input.withSpan(m.span).withAnchored(.{ .pattern = m.pattern });
         return self.searchSlotsNofail(cache, narrowed, slots);
@@ -221,6 +297,10 @@ pub const Meta = struct {
 
     /// Which patterns match anywhere in `input`.
     pub fn whichOverlappingMatches(self: *const Meta, cache: *Cache, input: Input, set: *core.PatternSet) void {
+        if (self.pure_literal) {
+            if (self.searchLiteral(cache, input) != null) set.insert(0);
+            return;
+        }
         cache.last_engine = .pikevm;
         self.pikevm.whichOverlappingMatches(&cache.pikevm, input, set);
     }
