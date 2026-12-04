@@ -474,8 +474,17 @@ pub const Meta = struct {
     }
 
     /// Fill `slots` (implicit-first layout; any length) for the leftmost
-    /// match and return its pattern.
+    /// match and return its pattern. With no match, every slot is null:
+    /// engines may leave partial positions behind (e.g. an empty match the
+    /// PikeVM rejected inside a UTF-8 sequence), and callers must not see
+    /// them.
     pub fn searchSlots(self: *const Meta, cache: *Cache, input: Input, slots: []Slot) ?PatternID {
+        const pid = self.searchSlotsImp(cache, input, slots);
+        if (pid == null) @memset(slots, null);
+        return pid;
+    }
+
+    fn searchSlotsImp(self: *const Meta, cache: *Cache, input: Input, slots: []Slot) ?PatternID {
         if (!self.isCaptureSearchNeeded(slots.len)) {
             const m = self.search(cache, input) orelse return null;
             copyMatchToSlots(m, slots);
@@ -1127,4 +1136,24 @@ test "reverse strategies fall back when the lazy DFA quits" {
     // ASCII only: the strategy answers.
     try testing.expectEqual(core.Span{ .start = 0, .end = 15 }, m.search(&c, Input.init("Sherlock Holmes")).?.span);
     try testing.expectEqual(EngineKind.reverse_suffix, c.last_engine);
+}
+
+test "meta clears slots when there is no match" {
+    // Found by fuzzing: the PikeVM rejects an empty match inside a UTF-8
+    // sequence but used to leave its positions in the slots.
+    const gpa = std.testing.allocator;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const hir = try syntax.parse(arena.allocator(), "|bcb(b)|bcb(b)(c|bcd)(d*)", .{}, null);
+    for ([_]bool{ true, false }) |fast| {
+        const m = try Meta.create(gpa, &.{hir}, .{ .use_lazy = fast, .use_onepass = fast, .use_backtrack = fast, .use_prefilter = fast });
+        defer m.destroy();
+        var cache = try m.createCache(gpa);
+        defer cache.deinit();
+        var slots: [10]?usize = @splat(7);
+        var in = Input.init("\xab\x7f");
+        in.anchored = .yes;
+        try std.testing.expectEqual(@as(?PatternID, null), m.searchSlots(&cache, in, &slots));
+        for (slots) |sl| try std.testing.expectEqual(@as(?usize, null), sl);
+    }
 }
