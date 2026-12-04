@@ -3,44 +3,44 @@
 Core features only, in build order. No bugs here (see CLAUDE.md).
 
 ## 0. Foundation
-- [ ] `build.zig` / `build.zig.zon` with module, tests, `minimum_zig_version`
-- [ ] Core types: `PatternID`, `StateID`, `Span`, `Match`, `MatchKind`, `Config`, error set + diagnostic
-- [ ] Test harness that loads the Rust `regex` TOML test suite and runs it against any engine
+- [x] `build.zig` / `build.zig.zon` with module, tests, `minimum_zig_version`
+- [x] Core types: `PatternID`, `StateID`, `Span`, `Match`, `MatchKind`, `Config`, error set + diagnostic
+- [x] Test harness that loads the Rust `regex` TOML test suite and runs it against any engine
 
 ## 1. Syntax
-- [ ] Parser: pattern → AST with source spans and helpful error messages
-- [ ] Literals, escapes, `.`, alternation, concatenation, groups (capturing, non-capturing, named)
-- [ ] Repetition: `* + ? {n} {n,} {n,m}` and lazy variants
-- [ ] Inline flags: `i m s U x u` (scoped and global)
-- [ ] Character classes: ranges, negation, nested sets, `&&` `--` `~~` set operations
-- [ ] Perl classes `\d \w \s`, ASCII classes `[[:alpha:]]`
-- [ ] Assertions: `^ $ \A \z \b \B` and half word boundaries
-- [ ] Translator: AST → HIR (flag resolution, class folding, simplification)
-- [ ] Nesting-depth limit
+- [x] Parser: pattern → AST with source spans and helpful error messages
+- [x] Literals, escapes, `.`, alternation, concatenation, groups (capturing, non-capturing, named)
+- [x] Repetition: `* + ? {n} {n,} {n,m}` and lazy variants
+- [x] Inline flags: `i m s U x u` (scoped and global)
+- [x] Character classes: ranges, negation, nested sets, `&&` `--` `~~` set operations
+- [x] Perl classes `\d \w \s`, ASCII classes `[[:alpha:]]`
+- [x] Assertions: `^ $ \A \z \b \B` and half word boundaries
+- [x] Translator: AST → HIR (flag resolution, class folding, simplification)
+- [x] Nesting-depth limit
 
 ## 2. Unicode
-- [ ] UCD table generator (`zig build gen-unicode`) with checked-in output
-- [ ] General categories, scripts, script extensions, binary properties (`\p{…}`)
-- [ ] Simple case folding for case-insensitive matching
-- [ ] Unicode-aware `\w \d \s \b`
-- [ ] `bytes` mode: disable Unicode, allow matching invalid UTF-8
+- [x] UCD table generator (`zig build gen-unicode`) with checked-in output
+- [x] General categories, scripts, script extensions, binary properties (`\p{…}`)
+- [x] Simple case folding for case-insensitive matching
+- [x] Unicode-aware `\w \d \s \b`
+- [x] `bytes` mode: disable Unicode, allow matching invalid UTF-8
 
 ## 3. Thompson NFA
-- [ ] HIR → byte-based NFA compiler
-- [ ] UTF-8 range compiler (Unicode classes → byte-range automata)
-- [ ] Capture slots and group-name mapping
-- [ ] Look-around states for anchors and word boundaries (incl. multiline, CRLF)
-- [ ] Multi-pattern NFA with pattern IDs
+- [x] HIR → byte-based NFA compiler
+- [x] UTF-8 range compiler (Unicode classes → byte-range automata)
+- [x] Capture slots and group-name mapping
+- [x] Look-around states for anchors and word boundaries (incl. multiline, CRLF)
+- [x] Multi-pattern NFA with pattern IDs
 - [ ] Reverse NFA (for finding match starts)
-- [ ] NFA size limit
+- [x] NFA size limit
 
 ## 4. PikeVM and first public API
-- [ ] PikeVM with captures, leftmost-first semantics, `Cache`
-- [ ] `Regex.compile`, `isMatch`, `find`, `captures`
-- [ ] Iterators: `findIter`, `capturesIter` (correct empty-match handling)
-- [ ] `replace`, `replaceAll` with `$1` / `${name}` expansion, `split`, `splitN`
-- [ ] Anchored searches and searching a sub-slice (`Input` with span)
-- [ ] `escape()` for literal text
+- [x] PikeVM with captures, leftmost-first semantics, `Cache`
+- [x] `Regex.compile`, `isMatch`, `find`, `captures`
+- [x] Iterators: `findIter`, `capturesIter` (correct empty-match handling)
+- [x] `replace`, `replaceAll` with `$1` / `${name}` expansion, `split`, `splitN`
+- [x] Anchored searches and searching a sub-slice (`Input` with span)
+- [x] `escape()` for literal text
 
 ## 5. Faster NFA engines
 - [ ] Bounded backtracker (visited-set bounded, small inputs, captures)

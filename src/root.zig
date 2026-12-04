@@ -1,0 +1,35 @@
+//! zregx: a linear-time regular expression library for Zig.
+
+pub const unicode = @import("unicode/unicode.zig");
+pub const syntax = @import("syntax/syntax.zig");
+pub const core = @import("core.zig");
+pub const nfa = @import("nfa/nfa.zig");
+pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
+
+const regex = @import("regex.zig");
+pub const Regex = regex.Regex;
+pub const Options = regex.Options;
+pub const Cache = regex.Cache;
+pub const Captures = regex.Captures;
+pub const CompileError = regex.CompileError;
+pub const Diagnostic = regex.Diagnostic;
+pub const Match = regex.Match;
+pub const Span = regex.Span;
+pub const Input = regex.Input;
+pub const MatchKind = regex.MatchKind;
+pub const PatternID = regex.PatternID;
+pub const PatternSet = core.PatternSet;
+pub const escape = regex.escape;
+
+test {
+    _ = @import("syntax/parser.zig");
+    _ = @import("syntax/interval.zig");
+    _ = @import("syntax/hir.zig");
+    _ = @import("syntax/translate.zig");
+    _ = @import("syntax/syntax.zig");
+    _ = @import("util/utf8.zig");
+    _ = @import("util/look.zig");
+    _ = @import("nfa/nfa.zig");
+    _ = @import("engine/pikevm.zig");
+    _ = @import("regex.zig");
+}

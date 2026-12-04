@@ -1,0 +1,12 @@
+.{
+    .name = .zregx,
+    .version = "0.0.1",
+    .minimum_zig_version = "0.18.0-dev.1180+2e9bb03df",
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "THIRD_PARTY.md",
+    },
+    .fingerprint = 0x8e086ac12a743ce3,
+}
