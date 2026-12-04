@@ -13,9 +13,10 @@ no libc and no C dependencies.
 > the Thompson NFA, four matching engines (PikeVM, bounded backtracker,
 > one-pass DFA, lazy DFA) and the meta engine that routes between them are
 > done, and they pass the Rust `regex` test suite. Prefix literals feed SIMD
-> literal searchers that skip ahead in the haystack. Next: the reverse-suffix
-> and reverse-inner strategies for patterns whose literal is not at the start,
-> multi-pattern sets, streaming. The API may change before 1.0. See
+> literal searchers that skip ahead in the haystack, and the reverse
+> suffix, reverse inner and reverse anchored strategies handle literals and
+> `$` anchors elsewhere in a pattern. `RegexSet` matches many patterns in
+> one scan. Next: full DFAs, comptime regexes, streaming. The API may change before 1.0. See
 > [todo.md](todo.md) for the roadmap.
 
 ## Contents
@@ -335,9 +336,13 @@ a shared and busy x86-64 machine (AVX2). Throughput of `findIter`:
 | `Lon[a-z]+` (57k matches) | 33 MB/s | 339 MB/s | 767 MB/s |
 | `[a-z]+ing` (57k matches) | 21 MB/s | 344 MB/s | 313 MB/s |
 
-Patterns whose literal is not at the start (`[a-z]+ing`) don't benefit yet;
-the reverse-suffix and reverse-inner strategies on the roadmap address
-that. Run `zig build bench` (always ReleaseFast) for the current numbers on a
+Literals that are not at the start of a pattern use Rust's reverse
+strategies: find the literal, then run a reverse DFA back to the match start.
+On the same text, `\w+ jumps` (reverse suffix) went from about 450 MB/s to
+1.3 GB/s and `\w+\s+Holmes\s+\w+` (reverse inner) from 430 MB/s to
+1.36 GB/s. `\d+$` (reverse anchored) scans only from the end. `[a-z]+ing`
+stays on the core path, as in Rust: the class can contain the literal, so
+the reverse search could not prove the match start. Run `zig build bench` (always ReleaseFast) for the current numbers on a
 generated 8 MiB corpus; `zig build bench -- <substring>` runs a subset. A
 [rebar](https://github.com/BurntSushi/rebar) engine definition, for direct
 comparison with Rust, PCRE2, RE2 and Hyperscan, comes later.

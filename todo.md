@@ -62,7 +62,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [ ] Prefilter interface with effectiveness tracking (turn off when useless)
 
 ## 8. Meta engine
-- [ ] Strategy selection: pure literal, prefilter + engine, reverse suffix, reverse inner, anchored
+- [x] Strategy selection: pure literal, prefilter + engine, reverse suffix, reverse inner, anchored
 - [x] Engine chain: one-pass → backtracker → lazy DFA → PikeVM fallbacks
 - [x] Unified `Regex` built on meta with the same API as phase 4
 

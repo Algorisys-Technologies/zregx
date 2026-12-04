@@ -9,6 +9,7 @@ test {
     _ = @import("suite_onepass.zig");
     _ = @import("suite_lazy.zig");
     _ = @import("suite_meta.zig");
+    _ = @import("fuzz.zig");
 }
 
 const PikeVMAdapter = struct {

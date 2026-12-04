@@ -67,6 +67,19 @@ pub const Error = error{
     OutOfMemory,
 };
 
+/// Errors of `LazyDFA.searchRevLimited`.
+pub const LimitedError = Error || error{
+    /// The scan would re-scan bytes; retry with a normal search.
+    Quadratic,
+};
+
+/// Result of `LazyDFA.searchFwdStopAt`: a match end, or the position where
+/// the scan stopped without one.
+pub const StopAt = union(enum) {
+    match: HalfMatch,
+    stop: usize,
+};
+
 pub const BuildError = error{
     /// `Config.cache_capacity` can't hold even a few states.
     CacheTooSmall,
@@ -243,6 +256,124 @@ pub const LazyDFA = struct {
         const hm = (try self.searchRevImp(cache, input)) orelse return null;
         if (!(self.nfa.has_empty and self.nfa.utf8)) return hm;
         return self.skipSplits(cache, input, hm, false, null);
+    }
+
+    /// Like `searchRev`, but the scan must not go below `min_start`: if it
+    /// would, it stops with `error.Quadratic`. Also `error.Quadratic` when
+    /// it reaches `input.start()` without a dead state and the match it has
+    /// starts after `input.start()`. `input.earliest` is ignored and empty
+    /// matches are not checked for UTF-8 splits (callers only look for
+    /// non-empty matches).
+    ///
+    /// The reverse suffix and reverse inner strategies use it to notice
+    /// that they are re-scanning bytes they already scanned for an earlier
+    /// literal candidate, which would make them quadratic. They then fall
+    /// back to a normal search. Port of
+    /// `regex-automata::meta::limited::hybrid_try_search_half_rev`.
+    pub fn searchRevLimited(self: *const LazyDFA, cache: *Cache, input: Input, min_start: usize) LimitedError!?HalfMatch {
+        std.debug.assert(self.nfa.reverse);
+        if (input.isDone()) return null;
+        const hay = input.haystack;
+        cache.progress_start = input.end();
+        defer cache.progress_end(input.start());
+
+        const start_kind: Start = if (input.end() == hay.len) .text else blk: {
+            const b = hay[input.end()];
+            if (self.quit_class[self.classes[b]]) return error.Quit;
+            break :blk self.start_map[b];
+        };
+        var sid = (try self.startState(cache, input.anchored, start_kind)) orelse return null;
+        var mat: ?HalfMatch = null;
+        if (input.start() == input.end()) {
+            try self.eoiRev(cache, input, &sid, &mat);
+            return mat;
+        }
+        const classes = &self.classes;
+        var at = input.end() - 1;
+        while (true) {
+            const prev = sid;
+            sid = cache.trans.items[(prev & offset_mask) + classes[hay[at]]];
+            if (sid & tag_any != 0) {
+                if (sid & tag_unknown != 0) {
+                    var cur = prev;
+                    sid = try self.computeNext(cache, &cur, .{ .byte = hay[at] }, at);
+                }
+                if (sid & tag_match != 0) {
+                    mat = .{ .pattern = cache.matchPattern(sid), .offset = at + 1 };
+                } else if (sid & tag_dead != 0) {
+                    return mat;
+                } else if (sid & tag_quit != 0) {
+                    return error.Quit;
+                }
+            }
+            if (at == input.start()) break;
+            at -= 1;
+            // Scanning past the previous literal candidate: re-scanning.
+            if (at < min_start) return error.Quadratic;
+        }
+        const was_dead = sid & tag_dead != 0;
+        try self.eoiRev(cache, input, &sid, &mat);
+        // Alive at the start of the search, yet the match starts later: a
+        // match might extend further back, so don't trust this one.
+        if (mat != null and mat.?.offset > input.start() and !was_dead) return error.Quadratic;
+        return mat;
+    }
+
+    fn eoiRev(self: *const LazyDFA, cache: *Cache, input: Input, sid: *u32, mat: *?HalfMatch) Error!void {
+        const start = input.start();
+        const unit: Unit = if (start > 0) .{ .byte = input.haystack[start - 1] } else .eoi;
+        sid.* = try self.nextState(cache, sid.*, unit, start);
+        if (sid.* & tag_match != 0) {
+            mat.* = .{ .pattern = cache.matchPattern(sid.*), .offset = start };
+        } else if (sid.* & tag_quit != 0) {
+            return error.Quit;
+        }
+    }
+
+    /// Like `searchFwd` without a prefilter, but when there is no match it
+    /// reports where the scan stopped (the dead state, or the end of the
+    /// span). The reverse inner strategy uses that to avoid re-scanning.
+    /// No UTF-8 split checks (callers only look for non-empty matches).
+    /// Port of `regex-automata::meta::stopat::hybrid_try_search_half_fwd`.
+    pub fn searchFwdStopAt(self: *const LazyDFA, cache: *Cache, input: Input) Error!StopAt {
+        std.debug.assert(!self.nfa.reverse);
+        if (input.isDone()) return .{ .stop = input.start() };
+        const hay = input.haystack;
+        cache.progress_start = input.start();
+        defer cache.progress_end(input.end());
+
+        var at = input.start();
+        const end = input.end();
+        var sid = (try self.startFwd(cache, input, at, false)) orelse return .{ .stop = at };
+        var mat: ?HalfMatch = null;
+        const classes = &self.classes;
+        while (at < end) {
+            const prev = sid;
+            sid = cache.trans.items[(prev & offset_mask) + classes[hay[at]]];
+            if (sid & tag_any != 0) {
+                if (sid & tag_unknown != 0) {
+                    var cur = prev;
+                    sid = try self.computeNext(cache, &cur, .{ .byte = hay[at] }, at);
+                }
+                if (sid & tag_match != 0) {
+                    mat = .{ .pattern = cache.matchPattern(sid), .offset = at };
+                    if (input.earliest) return .{ .match = mat.? };
+                } else if (sid & tag_dead != 0) {
+                    return if (mat) |m| .{ .match = m } else .{ .stop = at };
+                } else if (sid & tag_quit != 0) {
+                    return error.Quit;
+                }
+            }
+            at += 1;
+        }
+        const unit: Unit = if (end < hay.len) .{ .byte = hay[end] } else .eoi;
+        sid = try self.nextState(cache, sid, unit, end);
+        if (sid & tag_match != 0) {
+            mat = .{ .pattern = cache.matchPattern(sid), .offset = end };
+        } else if (sid & tag_quit != 0) {
+            return error.Quit;
+        }
+        return if (mat) |m| .{ .match = m } else .{ .stop = at };
     }
 
     /// Empty matches must not split a codepoint; re-run past the split.
@@ -1010,6 +1141,50 @@ test "lazy dfa clears a small cache and gives up" {
     try testing.expect(!try t2.re.isMatch(&cache2, Input.init(&hay), null));
     try testing.expect(cache2.fwd.clearCount() > 3);
     try testing.expect(t2.re.fwd.fixedMemory() + cache2.fwd.memoryUsage() <= 64 * 1024);
+}
+
+test "limited reverse search stops at the minimum start" {
+    const gpa = testing.allocator;
+    const t = try TestRe.init(gpa, "\\w+\\s+Holmes", .{});
+    defer t.deinit(gpa);
+    var cache = try t.re.createCache(gpa);
+    defer cache.deinit();
+    const hay = "said xyz   Holmes!";
+    const in = Input.init(hay).withSpan(.{ .start = 0, .end = 17 }).withAnchored(.yes);
+    // Unlimited: the start is found at "xyz".
+    try testing.expectEqual(@as(?usize, 5), (try t.re.rev.searchRevLimited(&cache.rev, in, 0)).?.offset);
+    try testing.expectEqual(@as(?usize, 5), (try t.re.rev.searchRev(&cache.rev, in)).?.offset);
+    // The scan must pass below 8 to find it: quadratic.
+    try testing.expectError(error.Quadratic, t.re.rev.searchRevLimited(&cache.rev, in, 8));
+    // A dead state before the minimum is fine.
+    try testing.expectEqual(@as(?HalfMatch, null), try t.re.rev.searchRevLimited(&cache.rev, in.withSpan(.{ .start = 0, .end = 16 }), 12));
+    // Reaching the start of the span alive, with a later match start: the
+    // match might extend further back, so the result is not trusted.
+    const t2 = try TestRe.init(gpa, "(?:ab)+", .{});
+    defer t2.deinit(gpa);
+    var c2 = try t2.re.createCache(gpa);
+    defer c2.deinit();
+    const in2 = Input.init("bab").withAnchored(.yes);
+    try testing.expectError(error.Quadratic, t2.re.rev.searchRevLimited(&c2.rev, in2, 0));
+    try testing.expectEqual(@as(?usize, 1), (try t2.re.rev.searchRev(&c2.rev, in2)).?.offset);
+    // Empty span: only the end-of-input transition.
+    try testing.expectEqual(@as(?HalfMatch, null), try t2.re.rev.searchRevLimited(&c2.rev, in2.withSpan(.{ .start = 1, .end = 1 }), 0));
+}
+
+test "forward search reports where it stopped" {
+    const gpa = testing.allocator;
+    const t = try TestRe.init(gpa, "\\w+\\s+Holmes", .{});
+    defer t.deinit(gpa);
+    var cache = try t.re.createCache(gpa);
+    defer cache.deinit();
+    const hay = "abc Holmes abc Holm";
+    const a = Input.init(hay).withAnchored(.yes);
+    try testing.expectEqual(StopAt{ .match = .{ .pattern = 0, .offset = 10 } }, try t.re.fwd.searchFwdStopAt(&cache.fwd, a));
+    // Dies at the '!' (index 3).
+    try testing.expectEqual(StopAt{ .stop = 3 }, try t.re.fwd.searchFwdStopAt(&cache.fwd, Input.init("abc!Holmes").withAnchored(.yes)));
+    // Runs to the end of the span without a match.
+    try testing.expectEqual(StopAt{ .stop = hay.len }, try t.re.fwd.searchFwdStopAt(&cache.fwd, a.withSpan(.{ .start = 11, .end = hay.len })));
+    try testing.expectEqual(StopAt{ .stop = 13 }, try t.re.fwd.searchFwdStopAt(&cache.fwd, a.withSpan(.{ .start = 11, .end = 13 })));
 }
 
 /// A random pattern over a tiny alphabet, so matches are frequent.
