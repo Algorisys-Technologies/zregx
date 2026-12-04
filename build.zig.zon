@@ -6,7 +6,10 @@
         "build.zig",
         "build.zig.zon",
         "src",
+        "LICENSE-MIT",
+        "LICENSE-APACHE",
         "THIRD_PARTY.md",
+        "README.md",
     },
     .fingerprint = 0x8e086ac12a743ce3,
 }

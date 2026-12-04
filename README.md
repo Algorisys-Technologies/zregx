@@ -342,8 +342,20 @@ conventions for contributors.
 
 ## License and credits
 
-The license for zregx itself is not yet chosen; see `LICENSE` when it is
-added.
+zregx is dual-licensed under either of
+
+- the [MIT License](LICENSE-MIT), or
+- the [Apache License, Version 2.0](LICENSE-APACHE),
+
+at your option (SPDX: `MIT OR Apache-2.0`).
+
+MIT is short and permissive. Apache-2.0 adds an explicit patent grant and
+patent-retaliation clause. Dual licensing lets each user pick the one that
+fits, and it matches the Rust `regex` crates zregx learns from.
+
+Unless you state otherwise, any contribution you intentionally submit for
+inclusion in zregx, as defined in the Apache-2.0 license, is dual-licensed as
+above, with no additional terms or conditions.
 
 zregx ports the design, and in places the code, of the Rust `regex`,
 `regex-syntax` and `regex-automata` crates by Andrew Gallant and the Rust

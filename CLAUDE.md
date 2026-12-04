@@ -18,6 +18,7 @@ The feature roadmap is [todo.md](todo.md).
 - **Idiomatic Zig.** Explicit allocators. No hidden global state. No allocation
   in the search hot path once the cache is warm. Errors are error unions with a
   diagnostic that has the source span.
+- **Licensed `MIT OR Apache-2.0`.** New files carry no per-file license header; the repo-level license files apply.
 - **Usable as a package.** `zig fetch` + `b.dependency("zregx", ...)`. No
   libc and no C dependencies.
 
