@@ -7,6 +7,7 @@ pub const nfa = @import("nfa/nfa.zig");
 pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
 pub const engine = struct {
     pub const pikevm = @import("engine/pikevm.zig");
+    pub const lazy = @import("engine/lazy.zig");
 };
 
 const regex = @import("regex.zig");
@@ -34,5 +35,6 @@ test {
     _ = @import("util/look.zig");
     _ = @import("nfa/nfa.zig");
     _ = @import("engine/pikevm.zig");
+    _ = @import("engine/lazy.zig");
     _ = @import("regex.zig");
 }

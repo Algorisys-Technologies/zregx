@@ -31,7 +31,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] Capture slots and group-name mapping
 - [x] Look-around states for anchors and word boundaries (incl. multiline, CRLF)
 - [x] Multi-pattern NFA with pattern IDs
-- [ ] Reverse NFA (for finding match starts)
+- [x] Reverse NFA (for finding match starts)
 - [x] NFA size limit
 
 ## 4. PikeVM and first public API
@@ -47,11 +47,11 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [ ] One-pass DFA (anchored searches with captures in one pass)
 
 ## 6. Lazy DFA
-- [ ] Byte classes (alphabet compression)
-- [ ] Lazy DFA with bounded cache, cache clearing and give-up heuristic
-- [ ] Forward search for match end, reverse search for match start
-- [ ] Look-around support (word boundaries via look-behind state bits)
-- [ ] Multi-pattern match states
+- [x] Byte classes (alphabet compression)
+- [x] Lazy DFA with bounded cache, cache clearing and give-up heuristic
+- [x] Forward search for match end, reverse search for match start
+- [x] Look-around support (word boundaries via look-behind state bits)
+- [x] Multi-pattern match states
 
 ## 7. Literals and prefilters
 - [ ] Literal extraction from HIR: prefix, suffix and inner literal sequences
