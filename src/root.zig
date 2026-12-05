@@ -11,6 +11,7 @@ pub const engine = struct {
     pub const lazy = @import("engine/lazy.zig");
     pub const backtrack = @import("engine/backtrack.zig");
     pub const onepass = @import("engine/onepass.zig");
+    pub const dfa = @import("engine/dfa/dfa.zig");
 };
 
 pub const meta = @import("meta/meta.zig");
@@ -52,6 +53,7 @@ test {
     _ = @import("engine/lazy.zig");
     _ = @import("engine/backtrack.zig");
     _ = @import("engine/onepass.zig");
+    _ = @import("engine/dfa/dfa.zig");
     _ = @import("regex.zig");
     _ = @import("meta/meta.zig");
     _ = @import("set/set.zig");

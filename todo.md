@@ -72,10 +72,10 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] Callback match reporting with early stop (Hyperscan style)
 
 ## 10. Full DFA, serialization and comptime
-- [ ] Dense DFA via determinization and minimization
-- [ ] Sparse DFA representation
-- [ ] Serialize / deserialize DFAs (zero-copy load from bytes)
-- [ ] Comptime regex: compile a pattern at comptime to a specialized matcher
+- [x] Dense DFA via determinization and minimization
+- [x] Sparse DFA representation
+- [x] Serialize / deserialize DFAs (zero-copy load from bytes)
+- [x] Comptime regex: compile a pattern at comptime to a specialized matcher
 
 ## 11. Streaming and vectored scanning
 - [ ] Stream mode: feed input in chunks, keep state between chunks, report match ends

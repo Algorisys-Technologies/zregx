@@ -8,6 +8,7 @@ test {
     _ = @import("suite_backtrack.zig");
     _ = @import("suite_onepass.zig");
     _ = @import("suite_lazy.zig");
+    _ = @import("suite_dfa.zig");
     _ = @import("suite_meta.zig");
     _ = @import("suite_overlapping.zig");
     _ = @import("fuzz.zig");
