@@ -78,10 +78,10 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] Comptime regex: compile a pattern at comptime to a specialized matcher
 
 ## 11. Streaming and vectored scanning
-- [ ] Stream mode: feed input in chunks, keep state between chunks, report match ends
-- [ ] Optional start-of-match tracking in stream mode
-- [ ] Vectored mode: scan a list of buffers as one logical input
-- [ ] `std.Io.Reader` adapter for searching a stream
+- [x] Stream mode: feed input in chunks, keep state between chunks, report match ends
+- [x] Optional start-of-match tracking in stream mode
+- [x] Vectored mode: scan a list of buffers as one logical input
+- [x] `std.Io.Reader` adapter for searching a stream
 
 ## 12. Release
 - [ ] API docs and guide (syntax reference, engine choice, performance notes)

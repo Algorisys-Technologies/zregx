@@ -40,6 +40,10 @@ pub const OverlappingIter = regex.OverlappingIter;
 /// Match many patterns in one scan and report which ones match.
 pub const RegexSet = @import("set/set.zig").RegexSet;
 
+/// Hyperscan-style streaming, vectored and `std.Io.Reader` scans.
+pub const stream = @import("stream/stream.zig");
+pub const StreamDatabase = stream.StreamDatabase;
+
 test {
     _ = @import("syntax/parser.zig");
     _ = @import("syntax/interval.zig");
@@ -57,6 +61,7 @@ test {
     _ = @import("regex.zig");
     _ = @import("meta/meta.zig");
     _ = @import("set/set.zig");
+    _ = @import("stream/stream.zig");
     _ = @import("prefilter/prefilter.zig");
     _ = @import("literal/literal.zig");
 }

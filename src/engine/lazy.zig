@@ -1090,6 +1090,77 @@ pub const LazyDFA = struct {
             return error.Quit;
         }
     }
+
+    // ---- streaming hooks (src/stream/) -----------------------------------
+    //
+    // A stream scans input that arrives in pieces, so it runs its own byte
+    // loop over the transition table and keeps one state between calls.
+    // State IDs die when the cache is cleared (or when another stream uses
+    // the same cache), so between calls a stream keeps the state's
+    // representation and turns it back into an ID with `streamResume`.
+
+    /// Tag bits and the offset mask of a `LazyStateID`, for stream loops.
+    pub const stream_tags = struct {
+        pub const any = tag_any;
+        pub const unknown = tag_unknown;
+        pub const dead = tag_dead;
+        pub const quit = tag_quit;
+        pub const match = tag_match;
+        pub const mask = offset_mask;
+    };
+
+    /// The unanchored start state at the start of the text.
+    pub fn streamStart(self: *const LazyDFA, cache: *Cache) Error!LazyStateID {
+        // An unanchored start state always exists.
+        return (try self.startState(cache, .no, .text)).?;
+    }
+
+    /// The transition from `current.*` on `byte`, when the table says it is
+    /// unknown. If the cache is cleared, `current.*` is re-added and updated.
+    /// `at` is the position relative to `cache.progress_start`.
+    pub fn streamNext(self: *const LazyDFA, cache: *Cache, current: *LazyStateID, byte: u8, at: usize) Error!LazyStateID {
+        return self.computeNext(cache, current, .{ .byte = byte }, at);
+    }
+
+    /// The transition from `sid` on end-of-input.
+    pub fn streamEoi(self: *const LazyDFA, cache: *Cache, sid: LazyStateID, at: usize) Error!LazyStateID {
+        return self.nextState(cache, sid, .eoi, at);
+    }
+
+    /// The representation of a live state. Valid until the cache changes.
+    pub fn streamRepr(self: *const LazyDFA, cache: *const Cache, sid: LazyStateID) []const u8 {
+        return cache.states.items[(sid & offset_mask) >> self.stride2];
+    }
+
+    /// The ID of the state with representation `repr`, adding it if the
+    /// cache no longer has it (which may clear the cache or give up).
+    pub fn streamResume(self: *const LazyDFA, cache: *Cache, repr: []const u8) Error!LazyStateID {
+        if (cache.map.get(repr)) |id| return id;
+        cache.buf.clearRetainingCapacity();
+        try cache.buf.appendSlice(cache.gpa, repr);
+        var none: u32 = unknown_id;
+        return self.addBuilderState(cache, &none, cache.progress_start);
+    }
+
+    /// Pattern IDs of the matches a match state reports.
+    pub fn streamMatchPatterns(self: *const LazyDFA, cache: *const Cache, sid: LazyStateID) StreamIDs {
+        return .{ .bytes = StateView.init(self.streamRepr(cache, sid)).pids };
+    }
+
+    /// The NFA states of a state representation.
+    pub fn streamReprNfaIDs(repr: []const u8) StreamIDs {
+        return .{ .bytes = StateView.init(repr).ids };
+    }
+
+    pub const StreamIDs = struct {
+        bytes: []const u8,
+        pub fn next(self: *StreamIDs) ?u32 {
+            if (self.bytes.len < 4) return null;
+            const v = std.mem.readInt(u32, self.bytes[0..4], .little);
+            self.bytes = self.bytes[4..];
+            return v;
+        }
+    };
 };
 
 fn absDiff(a: usize, b: usize) usize {

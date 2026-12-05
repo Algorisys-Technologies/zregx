@@ -12,6 +12,8 @@ test {
     _ = @import("suite_meta.zig");
     _ = @import("suite_overlapping.zig");
     _ = @import("fuzz.zig");
+    _ = @import("suite_stream.zig");
+    _ = @import("fuzz_stream.zig");
 }
 
 const PikeVMAdapter = struct {
