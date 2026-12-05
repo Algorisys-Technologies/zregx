@@ -39,6 +39,8 @@ pub const panic = std.debug.FullPanic(cPanic);
 /// and Debug builds dump a stack trace on an unexpected errno. The library
 /// does no debug printing outside tests.
 pub const std_options_debug_io: std.Io = std.Io.failing;
+/// Same reason again: no error-return tracing in the unexpected-errno
+/// path, and a page size that does not need the auxiliary vector.
 pub const std_options: std.Options = .{
     .unexpected_error_tracing = false,
     .queryPageSize = queryPageSize,
@@ -82,6 +84,7 @@ const FLAG_UTF8: u32 = 1 << 6;
 const FLAG_CRLF: u32 = 1 << 7;
 const all_flags: u32 = (1 << 8) - 1;
 
+/// Mirrors `zregx_error` in include/zregx.h.
 pub const Error = extern struct {
     code: c_int,
     message: [*:0]const u8,
@@ -91,6 +94,7 @@ pub const Error = extern struct {
     pattern_index: usize,
 };
 
+/// Mirrors `zregx_span` in include/zregx.h.
 pub const Span = extern struct {
     start: usize,
     end: usize,

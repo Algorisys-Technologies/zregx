@@ -23,16 +23,19 @@ const LookSet = hir_mod.LookSet;
 pub const StateID = core.StateID;
 pub const PatternID = core.PatternID;
 
+/// A transition on one byte range. Both ends are inclusive.
 pub const Transition = struct {
     start: u8,
     end: u8,
     next: StateID,
 
+    /// Whether byte `b` is in the range.
     pub fn matches(self: Transition, b: u8) bool {
         return self.start <= b and b <= self.end;
     }
 };
 
+/// One state of the NFA.
 pub const State = union(enum) {
     /// Consume one byte in [start, end].
     byte_range: Transition,
@@ -74,10 +77,13 @@ pub const GroupInfo = struct {
     names: []const []const ?[]const u8,
     slot_len: u32,
 
+    /// The number of patterns.
     pub fn patternLen(self: GroupInfo) usize {
         return self.group_len.len;
     }
 
+    /// The number of implicit slots: a start and an end for group 0 of each
+    /// pattern.
     pub fn implicitSlotLen(self: GroupInfo) usize {
         return 2 * self.group_len.len;
     }
@@ -90,6 +96,8 @@ pub const GroupInfo = struct {
         return self.explicit_slot_start[pid] + 2 * @as(usize, group - 1) + e;
     }
 
+    /// The index of the group called `name` in pattern `pid`. Returns null if
+    /// no group has that name.
     pub fn groupIndex(self: GroupInfo, pid: PatternID, name: []const u8) ?u32 {
         for (self.names[pid], 0..) |n, i| {
             if (n) |nn| if (std.mem.eql(u8, nn, name)) return @intCast(i);
@@ -98,6 +106,8 @@ pub const GroupInfo = struct {
     }
 };
 
+/// A compiled Thompson NFA. It is read-only after compile, so engines can share
+/// it. All its memory lives in one arena.
 pub const NFA = struct {
     arena: std.heap.ArenaAllocator,
     states: []const State,
@@ -122,14 +132,17 @@ pub const NFA = struct {
     byte_class_boundaries: [256]bool,
     memory_usage: usize,
 
+    /// Frees all memory of the NFA.
     pub fn deinit(self: *NFA) void {
         self.arena.deinit();
     }
 
+    /// The number of patterns compiled into the NFA.
     pub fn patternLen(self: *const NFA) usize {
         return self.start_pattern.len;
     }
 
+    /// The state with ID `id`.
     pub fn state(self: *const NFA, id: StateID) State {
         return self.states[id];
     }
@@ -148,15 +161,19 @@ pub const NFA = struct {
     }
 };
 
+/// A map from each byte to its equivalence class. DFAs use one transition per
+/// class instead of one per byte.
 pub const ByteClasses = struct {
     map: [256]u8,
     len: usize,
 
+    /// The class of byte `b`.
     pub fn get(self: *const ByteClasses, b: u8) u8 {
         return self.map[b];
     }
 };
 
+/// Options for the NFA compiler.
 pub const Config = struct {
     /// Compile a reverse NFA: it matches the reversed strings.
     reverse: bool = false,
@@ -170,6 +187,8 @@ pub const Config = struct {
     which_captures: enum { all, implicit, none } = .all,
 };
 
+/// The errors `compile` can return. `NfaTooBig` means the NFA went over
+/// `size_limit`.
 pub const Error = error{ OutOfMemory, NfaTooBig, TooManyPatterns };
 
 /// Compile one or more HIRs into one NFA.

@@ -43,6 +43,7 @@ const NONE: u32 = std.math.maxInt(u32);
 const DEAD: u32 = 0;
 const START: u32 = 1;
 
+/// Options for building an `AhoCorasick`.
 pub const Options = struct {
     /// `.leftmost_first`: `find` reports the leftmost match, ties broken by
     /// the lowest literal index. `.all`: `find` reports the match that ends
@@ -55,6 +56,7 @@ pub const Options = struct {
     dfa_size_limit: usize = 16 << 20,
 };
 
+/// The errors `AhoCorasick.init` can return.
 pub const Error = Allocator.Error || error{
     /// A literal is empty. Empty literals match at every position, so they
     /// are rejected; callers should not build a literal search for them.
@@ -66,6 +68,8 @@ pub const Error = Allocator.Error || error{
 const Trans = struct { byte: u8, next: u32, link: u32 };
 const MatchEntry = struct { pid: u32, link: u32 };
 
+/// An Aho-Corasick automaton over a set of literals. It is read-only after
+/// build and needs no cache, so it is safe to share between threads.
 pub const AhoCorasick = struct {
     kind: MatchKind,
     ascii_case_insensitive: bool,
@@ -113,6 +117,7 @@ pub const AhoCorasick = struct {
         return b.build(patterns);
     }
 
+    /// Frees the memory of the automaton.
     pub fn deinit(self: *AhoCorasick, gpa: Allocator) void {
         gpa.free(self.pattern_lens);
         gpa.free(self.tr_start);
@@ -129,10 +134,12 @@ pub const AhoCorasick = struct {
         self.* = undefined;
     }
 
+    /// The number of literals the automaton was built from.
     pub fn patternCount(self: *const AhoCorasick) usize {
         return self.pattern_lens.len;
     }
 
+    /// Whether the dense DFA was built. Without it, searches use the NFA.
     pub fn hasDfa(self: *const AhoCorasick) bool {
         return self.dfa != null;
     }
@@ -376,6 +383,7 @@ pub const AhoCorasick = struct {
         return .{ .ac = self, .haystack = haystack, .at = span.start, .end = @max(span.start, span.end) };
     }
 
+    /// An iterator over overlapping matches. Make one with `overlapping`.
     pub const OverlappingIter = struct {
         ac: *const AhoCorasick,
         haystack: []const u8,
@@ -387,6 +395,7 @@ pub const AhoCorasick = struct {
         chain: u32 = NONE,
         link: u32 = NONE,
 
+        /// Returns the next match, or null when the span is done.
         pub fn next(it: *OverlappingIter) ?Match {
             const ac = it.ac;
             while (true) {

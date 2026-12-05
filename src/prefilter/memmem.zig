@@ -113,6 +113,8 @@ pub const FinderRev = struct {
     needle: []const u8,
     twoway: TwoWay = .{},
 
+    /// A reverse searcher for `needle`. The needle is borrowed and must outlive
+    /// the finder.
     pub fn init(needle: []const u8) FinderRev {
         var f: FinderRev = .{ .needle = needle };
         if (needle.len >= 2) f.twoway = TwoWay.reverse(needle);

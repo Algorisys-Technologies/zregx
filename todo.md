@@ -84,7 +84,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] `std.Io.Reader` adapter for searching a stream
 
 ## 12. Release
-- [ ] API docs and guide (syntax reference, engine choice, performance notes)
+- [x] API docs and guide (syntax reference, engine choice, performance notes)
 - [x] Benchmark suite (`zig build bench`) and rebar engine definition
 - [x] Continuous fuzzing targets: parser, cross-engine agreement, streaming vs. block
 - [x] C ABI (`zregx.h`) for use from other languages

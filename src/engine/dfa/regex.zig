@@ -26,9 +26,12 @@ pub fn Regex(comptime A: type) type {
     return RegexOf(A, A);
 }
 
+/// A regex over dense DFAs: fastest search, one table row per state.
 pub const DenseRegex = Regex(DenseDFA);
+/// A regex over sparse DFAs: smaller, a little slower to search.
 pub const SparseRegex = Regex(SparseDFA);
 
+/// Why `buildDense` failed.
 pub const BuildError = dfa.BuildError || error{
     /// The pattern is not valid; see `Options.diagnostic`.
     InvalidPattern,
@@ -47,6 +50,7 @@ pub fn RegexOf(comptime F: type, comptime R: type) type {
         /// Reverse DFA, anchored starts only, `MatchKind.all`.
         rev: R,
 
+        /// Free the DFAs (nothing to do for one loaded from bytes or comptime).
         pub fn deinit(self: *Self) void {
             if (@hasDecl(F, "deinit")) self.fwd.deinit();
             if (@hasDecl(R, "deinit")) self.rev.deinit();
@@ -74,14 +78,17 @@ pub fn RegexOf(comptime F: type, comptime R: type) type {
             return .{ .pattern = end.pattern, .span = .{ .start = start.offset, .end = end.offset } };
         }
 
+        /// The leftmost-first match in `haystack`, or null.
         pub fn find(self: *const Self, haystack: []const u8) SearchError!?Match {
             return self.search(Input.init(haystack));
         }
 
+        /// Whether `haystack` contains a match. Stops at the first match end.
         pub fn isMatch(self: *const Self, haystack: []const u8) SearchError!bool {
             return self.isMatchInput(Input.init(haystack));
         }
 
+        /// `isMatch` over an `Input`.
         pub fn isMatchInput(self: *const Self, input: Input) SearchError!bool {
             return (try dsearch.findFwd(&self.fwd, input.withEarliest(true))) != null;
         }
@@ -91,6 +98,7 @@ pub fn RegexOf(comptime F: type, comptime R: type) type {
             return dsearch.whichOverlapping(&self.fwd, input, set);
         }
 
+        /// How many patterns the regex was built from.
         pub fn patternLen(self: *const Self) usize {
             return self.fwd.patternLen();
         }
@@ -100,6 +108,7 @@ pub fn RegexOf(comptime F: type, comptime R: type) type {
             return .{ .re = self, .input = Input.init(haystack) };
         }
 
+        /// See `findIter`.
         pub const Iterator = struct {
             re: *const Self,
             input: Input,
@@ -127,6 +136,8 @@ pub fn RegexOf(comptime F: type, comptime R: type) type {
             return regex_header_len + alignUp(self.fwd.writeLen()) + alignUp(self.rev.writeLen());
         }
 
+        /// Serialize into `buf` (at least `writeLen` bytes, aligned to
+        /// `serialize_alignment`). Returns the bytes written.
         pub fn writeTo(self: *const Self, buf: []u8) usize {
             const len = self.writeLen();
             std.debug.assert(buf.len >= len);
@@ -170,6 +181,7 @@ pub fn splitOffsets(bytes: []const u8) dfa.DeserializeError![3]usize {
     return .{ regex_header_len, regex_header_len + fl, total };
 }
 
+/// First bytes of a serialized regex (both DFAs).
 pub const regex_magic = "ZRXREGEX".*;
 pub const regex_header_len = 16;
 const native = @import("builtin").cpu.arch.endian();

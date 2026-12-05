@@ -22,6 +22,9 @@ const regex = @import("../regex.zig");
 const Allocator = std.mem.Allocator;
 pub const PatternSet = core.PatternSet;
 
+/// Many patterns compiled into one automaton. `matches` reports which
+/// patterns match in one scan; `scan` and `overlappingEnds` report where.
+/// Always uses `MatchKind.all`. Immutable and shareable like `Regex`.
 pub const RegexSet = struct {
     re: regex.Regex,
 
@@ -35,10 +38,12 @@ pub const RegexSet = struct {
         return .{ .re = try regex.Regex.compileMany(gpa, patterns, o) };
     }
 
+    /// Free the set.
     pub fn deinit(self: *RegexSet) void {
         self.re.deinit();
     }
 
+    /// Make the scratch memory searches need. One cache per thread.
     pub fn createCache(self: *const RegexSet, gpa: Allocator) Allocator.Error!regex.Cache {
         return self.re.createCache(gpa);
     }
@@ -48,6 +53,7 @@ pub const RegexSet = struct {
         return PatternSet.init(gpa, self.patternLen());
     }
 
+    /// How many patterns the set holds.
     pub fn patternLen(self: *const RegexSet) usize {
         return self.re.patternLen();
     }

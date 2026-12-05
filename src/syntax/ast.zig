@@ -15,11 +15,13 @@ pub const Span = struct {
     start: usize,
     end: usize,
 
+    /// An empty span at `pos`, for errors that point between two bytes.
     pub fn splat(pos: usize) Span {
         return .{ .start = pos, .end = pos };
     }
 };
 
+/// One node of the AST. Large variants are pointers so the union stays small.
 pub const Ast = union(enum) {
     /// An empty regex: matches everywhere.
     empty: Span,
@@ -37,6 +39,7 @@ pub const Ast = union(enum) {
     alternation: *Alternation,
     concat: *Concat,
 
+    /// The pattern bytes this node covers.
     pub fn span(self: Ast) Span {
         return switch (self) {
             .empty, .dot => |s| s,
@@ -54,9 +57,13 @@ pub const Ast = union(enum) {
     }
 };
 
+/// Two or more branches joined by `|`.
 pub const Alternation = struct { span: Span, asts: []Ast };
+/// A sequence of nodes that match one after the other.
 pub const Concat = struct { span: Span, asts: []Ast };
 
+/// How a literal was written. The translator needs this to tell a raw byte from
+/// a codepoint.
 pub const LiteralKind = union(enum) {
     /// The character appeared as-is.
     verbatim,
@@ -72,6 +79,7 @@ pub const LiteralKind = union(enum) {
     special,
 };
 
+/// A single character in the pattern, with the codepoint it denotes.
 pub const Literal = struct {
     span: Span,
     kind: LiteralKind,
@@ -85,6 +93,8 @@ pub const Literal = struct {
     }
 };
 
+/// The zero-width assertions the syntax accepts. Each comment shows the source
+/// form.
 pub const AssertionKind = enum {
     start_line, // ^
     end_line, // $
@@ -100,12 +110,17 @@ pub const AssertionKind = enum {
     word_boundary_end_half, // \b{end-half}
 };
 
+/// A zero-width assertion, e.g. `^` or `\b`.
 pub const Assertion = struct { span: Span, kind: AssertionKind };
 
+/// The Perl class shorthands: `\d`, `\s` and `\w`.
 pub const ClassPerlKind = enum { digit, space, word };
 
+/// A Perl class such as `\d`. `negated` is set for the upper-case form, e.g.
+/// `\D`.
 pub const ClassPerl = struct { span: Span, kind: ClassPerlKind, negated: bool };
 
+/// The POSIX class names allowed inside brackets, e.g. `[[:alpha:]]`.
 pub const ClassAsciiKind = enum {
     alnum,
     alpha,
@@ -122,6 +137,7 @@ pub const ClassAsciiKind = enum {
     word,
     xdigit,
 
+    /// Looks up a POSIX class by its name. Returns null for an unknown name.
     pub fn fromName(name: []const u8) ?ClassAsciiKind {
         const map = std.StaticStringMap(ClassAsciiKind).initComptime(.{
             .{ "alnum", .alnum }, .{ "alpha", .alpha },   .{ "ascii", .ascii },
@@ -134,8 +150,10 @@ pub const ClassAsciiKind = enum {
     }
 };
 
+/// A POSIX class such as `[[:alpha:]]`. `negated` is set for `[[:^alpha:]]`.
 pub const ClassAscii = struct { span: Span, kind: ClassAsciiKind, negated: bool };
 
+/// The three ways to write a Unicode class.
 pub const ClassUnicodeKind = union(enum) {
     /// `\pL`
     one_letter: u21,
@@ -145,6 +163,7 @@ pub const ClassUnicodeKind = union(enum) {
     named_value: struct { negated_op: bool, name: []const u8, value: []const u8 },
 };
 
+/// A Unicode class such as `\pL` or `\p{Greek}`.
 pub const ClassUnicode = struct {
     span: Span,
     /// `\P` instead of `\p`.
@@ -160,16 +179,19 @@ pub const ClassUnicode = struct {
     }
 };
 
+/// A bracketed class such as `[a-z]`. `negated` is set for `[^...]`.
 pub const ClassBracketed = struct {
     span: Span,
     negated: bool,
     kind: ClassSet,
 };
 
+/// The body of a bracketed class: one item, or a set operation on two classes.
 pub const ClassSet = union(enum) {
     item: ClassSetItem,
     binary_op: *ClassSetBinaryOp,
 
+    /// The pattern bytes this class body covers.
     pub fn span(self: ClassSet) Span {
         return switch (self) {
             .item => |i| i.span(),
@@ -178,6 +200,7 @@ pub const ClassSet = union(enum) {
     }
 };
 
+/// One item inside a bracketed class.
 pub const ClassSetItem = union(enum) {
     empty: Span,
     literal: Literal,
@@ -188,6 +211,7 @@ pub const ClassSetItem = union(enum) {
     bracketed: *ClassBracketed,
     @"union": ClassSetUnion,
 
+    /// The pattern bytes this item covers.
     pub fn span(self: ClassSetItem) Span {
         return switch (self) {
             .empty => |s| s,
@@ -202,12 +226,16 @@ pub const ClassSetItem = union(enum) {
     }
 };
 
+/// A range inside brackets, e.g. `a-z`. Both ends are inclusive.
 pub const ClassSetRange = struct { span: Span, start: Literal, end: Literal };
 
+/// Items that sit next to each other in brackets. The class is their union.
 pub const ClassSetUnion = struct { span: Span, items: []ClassSetItem };
 
+/// The set operators inside brackets: `&&`, `--` and `~~`.
 pub const ClassSetBinaryOpKind = enum { intersection, difference, symmetric_difference };
 
+/// A set operation on two bracketed classes, e.g. `[a-z&&[^aeiou]]`.
 pub const ClassSetBinaryOp = struct {
     span: Span,
     kind: ClassSetBinaryOpKind,
@@ -215,6 +243,7 @@ pub const ClassSetBinaryOp = struct {
     rhs: ClassSet,
 };
 
+/// The repetition operators: `?`, `*`, `+` and the `{..}` counted forms.
 pub const RepetitionKind = union(enum) {
     zero_or_one,
     zero_or_more,
@@ -224,6 +253,8 @@ pub const RepetitionKind = union(enum) {
     bounded: struct { min: u32, max: u32 },
 };
 
+/// A repeated node. `op_span` covers only the operator, so errors can point at
+/// it.
 pub const Repetition = struct {
     span: Span,
     op_span: Span,
@@ -232,19 +263,25 @@ pub const Repetition = struct {
     ast: Ast,
 };
 
+/// The name of a named group. `index` is its capture group number.
 pub const CaptureName = struct { span: Span, name: []const u8, index: u32 };
 
+/// The kinds of group: numbered capture, named capture, or non-capturing with
+/// flags.
 pub const GroupKind = union(enum) {
     capture_index: u32,
     capture_name: struct { starts_with_p: bool, name: CaptureName },
     non_capturing: Flags,
 };
 
+/// A parenthesized group and the node inside it.
 pub const Group = struct {
     span: Span,
     kind: GroupKind,
     ast: Ast,
 
+    /// The inline flags of a non-capturing group, e.g. `(?i:...)`. Returns null
+    /// for a capture group.
     pub fn flags(self: *const Group) ?Flags {
         return switch (self.kind) {
             .non_capturing => |f| f,
@@ -253,6 +290,7 @@ pub const Group = struct {
     }
 };
 
+/// The inline flags. Each comment shows the flag letter.
 pub const Flag = enum {
     case_insensitive, // i
     multi_line, // m
@@ -263,12 +301,14 @@ pub const Flag = enum {
     ignore_whitespace, // x
 };
 
+/// One entry in a flag list: a flag or the `-` that negates the flags after it.
 pub const FlagsItem = struct {
     span: Span,
     /// null means the negation marker `-`.
     flag: ?Flag,
 };
 
+/// A flag list as written, e.g. `is-m`.
 pub const Flags = struct {
     span: Span,
     items: []FlagsItem,
@@ -285,4 +325,5 @@ pub const Flags = struct {
     }
 };
 
+/// A standalone flag group, e.g. `(?is)`, with its flag list.
 pub const SetFlags = struct { span: Span, flags: Flags };

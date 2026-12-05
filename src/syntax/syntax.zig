@@ -12,6 +12,8 @@ pub const Hir = hir.Hir;
 pub const Diagnostic = err.Diagnostic;
 pub const ErrorKind = err.ErrorKind;
 
+/// Options for both parsing and translation. See `parser.Config` and
+/// `translate.Config` for what each field does.
 pub const Config = struct {
     /// Start in `x` mode (ignore whitespace, allow `#` comments).
     ignore_whitespace: bool = false,
@@ -27,6 +29,8 @@ pub const Config = struct {
     crlf: bool = false,
 };
 
+/// The errors `parse` can return. `Syntax` means a bad pattern; `diag` has the
+/// details.
 pub const Error = error{ Syntax, OutOfMemory };
 
 /// Parse and translate `pattern`. All memory comes from `arena`.

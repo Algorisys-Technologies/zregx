@@ -30,11 +30,14 @@ const Raw = determinize_mod.Raw;
 const SearchError = dfa.SearchError;
 const DeserializeError = dfa.DeserializeError;
 
+/// The first 8 bytes of a serialized dense DFA. `fromBytes` checks them.
 pub const magic = "ZRXDENSE".*;
 /// Byte size of the fixed part of the serialized form.
 pub const header_len = 80 + 256 + 256;
 const endian_marker: u32 = 0x01020304;
 
+/// A dense DFA. It is read-only and needs no cache, so it is safe to share
+/// between threads.
 pub const DenseDFA = struct {
     /// Owns the tables; null when they borrow serialized bytes.
     owner: ?Allocator = null,
@@ -59,6 +62,7 @@ pub const DenseDFA = struct {
     max_match: u32,
     max_special: u32,
 
+    /// The ID of the dead state. A search stops when it enters this state.
     pub const dead_id: u32 = 0;
 
     /// Determinize `nfa` (and minimize, if configured).
@@ -144,6 +148,8 @@ pub const DenseDFA = struct {
         };
     }
 
+    /// Frees the tables if the DFA owns them. A DFA that borrows serialized
+    /// bytes frees nothing.
     pub fn deinit(self: *DenseDFA) void {
         const gpa = self.owner orelse return;
         gpa.free(self.trans);
@@ -153,10 +159,13 @@ pub const DenseDFA = struct {
         self.* = undefined;
     }
 
+    /// The number of DFA states.
     pub fn stateLen(self: *const DenseDFA) usize {
         return self.trans.len >> self.stride2;
     }
 
+    /// The number of columns per state: a power of two, so state IDs can be
+    /// premultiplied.
     pub fn stride(self: *const DenseDFA) usize {
         return @as(usize, 1) << self.stride2;
     }
@@ -179,6 +188,7 @@ pub const DenseDFA = struct {
         return search.findRev(self, input);
     }
 
+    /// Whether the input has a match. It stops at the first match state.
     pub fn isMatch(self: *const DenseDFA, input: Input) SearchError!bool {
         return (try search.findFwd(self, input.withEarliest(true))) != null;
     }
@@ -208,10 +218,12 @@ pub const DenseDFA = struct {
     pub inline fn isMatchState(self: *const DenseDFA, sid: u32) bool {
         return sid >= self.min_match and sid <= self.max_match;
     }
+    /// The number of patterns that match in match state `sid`.
     pub fn matchLen(self: *const DenseDFA, sid: u32) usize {
         const i = (sid - self.min_match) >> self.stride2;
         return self.match_offsets[i + 1] - self.match_offsets[i];
     }
+    /// The `i`-th pattern that matches in match state `sid`.
     pub fn matchPattern(self: *const DenseDFA, sid: u32, i: usize) PatternID {
         const m = (sid - self.min_match) >> self.stride2;
         return self.match_pids[self.match_offsets[m] + i];
@@ -228,10 +240,13 @@ pub const DenseDFA = struct {
     pub inline fn getMatchKind(self: *const DenseDFA) core.MatchKind {
         return self.match_kind;
     }
+    /// The number of patterns in the DFA.
     pub fn patternLen(self: *const DenseDFA) usize {
         return self.pattern_len;
     }
 
+    /// The start state for a search. Returns `UnsupportedAnchored` if the DFA
+    /// was not built with that kind of start state.
     pub fn startState(self: *const DenseDFA, anchored: core.Anchored, kind: Start) SearchError!u32 {
         const mode: usize = switch (anchored) {
             .no => if (self.start_kind.hasUnanchored()) 0 else return error.UnsupportedAnchored,

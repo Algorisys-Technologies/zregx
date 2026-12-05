@@ -6,6 +6,8 @@ pub const core = @import("core.zig");
 pub const nfa = @import("nfa/nfa.zig");
 pub const literal = @import("literal/literal.zig");
 pub const PikeVM = @import("engine/pikevm.zig").PikeVM;
+/// The individual engines, for callers that want one without the meta
+/// engine's routing (and for tests). `Regex` is the usual entry point.
 pub const engine = struct {
     pub const pikevm = @import("engine/pikevm.zig");
     pub const lazy = @import("engine/lazy.zig");

@@ -69,6 +69,9 @@ const PatternID = core.PatternID;
 const Slot = ?usize;
 const HalfMatch = core.HalfMatch;
 
+/// Engine and strategy settings of the meta engine. `Regex` sets the
+/// first four from `Options`; the rest are for tuning and for tests that
+/// force each fallback.
 pub const Config = struct {
     match_kind: core.MatchKind = .leftmost_first,
     utf8: bool = true,
@@ -187,6 +190,9 @@ fn retryFrom(e: lazy_mod.LimitedError) Retry {
     };
 }
 
+/// The meta engine: one compiled pattern set and every engine that can
+/// search it. Each search picks a strategy and engine (see the module
+/// doc); fallbacks give the same answer. Immutable after `create`.
 pub const Meta = struct {
     gpa: Allocator,
     config: Config,
@@ -393,6 +399,7 @@ pub const Meta = struct {
         return self.strategy;
     }
 
+    /// Free the engines and the meta engine itself.
     pub fn destroy(self: *Meta) void {
         switch (self.strategy) {
             .core, .reverse_anchored => {},
@@ -446,10 +453,12 @@ pub const Meta = struct {
         return self.nfa.group_info.slot_len > self.nfa.group_info.implicitSlotLen();
     }
 
+    /// Pattern and group metadata (group counts, names, slots).
     pub fn groupInfo(self: *const Meta) *const nfa_mod.GroupInfo {
         return &self.nfa.group_info;
     }
 
+    /// Make the scratch memory of every engine. One cache per thread.
     pub fn createCache(self: *const Meta, gpa: Allocator) Allocator.Error!Cache {
         var c: Cache = .{ .gpa = gpa, .pikevm = try self.pikevm.createCache(gpa) };
         errdefer c.deinit();
@@ -518,6 +527,7 @@ pub const Meta = struct {
         };
     }
 
+    /// Whether anything in `input` matches. Stops at the first match end.
     pub fn isMatch(self: *const Meta, cache: *Cache, input: Input) bool {
         const in = input.withEarliest(true);
         if (self.pure_literal) return self.searchLiteral(cache, in) != null;
@@ -1175,6 +1185,7 @@ pub const Cache = struct {
     /// Leftmost start of each pattern (`searchEachPattern`).
     pattern_starts: []?usize = &.{},
 
+    /// Free the cache's memory.
     pub fn deinit(self: *Cache) void {
         self.pikevm.deinit();
         if (self.backtrack) |*c| c.deinit();

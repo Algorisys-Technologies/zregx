@@ -36,6 +36,7 @@ const Start = dfa.Start;
 const SearchError = dfa.SearchError;
 const DeserializeError = dfa.DeserializeError;
 
+/// The first 8 bytes of a serialized sparse DFA. `fromBytes` checks them.
 pub const magic = "ZRXSPRSE".*;
 /// Fixed part of the serialized form: magic, 16 u32 fields, quit bytes.
 pub const header_len = 8 + 4 * 16 + 256;
@@ -46,6 +47,8 @@ fn pad4(x: usize) usize {
     return (x + 3) & ~@as(usize, 3);
 }
 
+/// A sparse DFA. It is read-only and needs no cache, so it is safe to share
+/// between threads.
 pub const SparseDFA = struct {
     /// Owns `words` and `starts`; null when they borrow serialized bytes.
     owner: ?Allocator = null,
@@ -65,6 +68,7 @@ pub const SparseDFA = struct {
     max_match: u32,
     max_special: u32,
 
+    /// The ID of the dead state. A search stops when it enters this state.
     pub const dead_id: u32 = 0;
 
     /// Convert a dense DFA. Searches give the same results.
@@ -163,6 +167,8 @@ pub const SparseDFA = struct {
         return count;
     }
 
+    /// Frees the tables if the DFA owns them. A DFA that borrows serialized
+    /// bytes frees nothing.
     pub fn deinit(self: *SparseDFA) void {
         const gpa = self.owner orelse return;
         gpa.free(self.words);
@@ -170,25 +176,32 @@ pub const SparseDFA = struct {
         self.* = undefined;
     }
 
+    /// Heap memory of the tables, in bytes. A zero-copy DFA uses the same
+    /// amount in its byte slice.
     pub fn memoryUsage(self: *const SparseDFA) usize {
         return (self.words.len + self.starts.len) * @sizeOf(u32);
     }
 
+    /// The number of DFA states.
     pub fn stateLen(self: *const SparseDFA) usize {
         return self.state_len;
     }
 
     // ---- search ----------------------------------------------------------
 
+    /// The end of the leftmost match (forward DFA).
     pub fn findFwd(self: *const SparseDFA, input: Input) SearchError!?HalfMatch {
         return search.findFwd(self, input);
     }
+    /// The start of the match ending at `input.end()` (reverse DFA).
     pub fn findRev(self: *const SparseDFA, input: Input) SearchError!?HalfMatch {
         return search.findRev(self, input);
     }
+    /// Whether the input has a match. It stops at the first match state.
     pub fn isMatch(self: *const SparseDFA, input: Input) SearchError!bool {
         return (try search.findFwd(self, input.withEarliest(true))) != null;
     }
+    /// Every pattern that matches anywhere (forward DFA, `MatchKind.all`).
     pub fn whichOverlapping(self: *const SparseDFA, input: Input, set: *core.PatternSet) SearchError!void {
         return search.whichOverlapping(self, input, set);
     }
@@ -228,9 +241,11 @@ pub const SparseDFA = struct {
         const n = self.words[w];
         return w + 1 + pad4(2 * n) / 4 + n + 1;
     }
+    /// The number of patterns that match in match state `sid`.
     pub fn matchLen(self: *const SparseDFA, sid: u32) usize {
         return self.words[self.pidBase(sid)];
     }
+    /// The `i`-th pattern that matches in match state `sid`.
     pub fn matchPattern(self: *const SparseDFA, sid: u32, i: usize) PatternID {
         return self.words[self.pidBase(sid) + 1 + i];
     }
@@ -246,10 +261,13 @@ pub const SparseDFA = struct {
     pub inline fn getMatchKind(self: *const SparseDFA) core.MatchKind {
         return self.match_kind;
     }
+    /// The number of patterns in the DFA.
     pub fn patternLen(self: *const SparseDFA) usize {
         return self.pattern_len;
     }
 
+    /// The start state for a search. Returns `UnsupportedAnchored` if the DFA
+    /// was not built with that kind of start state.
     pub fn startState(self: *const SparseDFA, anchored: core.Anchored, kind: Start) SearchError!u32 {
         const mode: usize = switch (anchored) {
             .no => if (self.start_kind.hasUnanchored()) 0 else return error.UnsupportedAnchored,
@@ -265,6 +283,8 @@ pub const SparseDFA = struct {
 
     // ---- serialization ----------------------------------------------------
 
+    /// The size in bytes of the serialized form. Use it to size the buffer for
+    /// `writeTo`.
     pub fn writeLen(self: *const SparseDFA) usize {
         return header_len + self.memoryUsage();
     }
@@ -294,6 +314,7 @@ pub const SparseDFA = struct {
         return len;
     }
 
+    /// Serializes into a new, aligned buffer. The caller owns it.
     pub fn toBytes(self: *const SparseDFA, gpa: Allocator) Allocator.Error![]align(dfa.serialize_alignment) u8 {
         const buf = try gpa.alignedAlloc(u8, .fromByteUnits(dfa.serialize_alignment), self.writeLen());
         _ = self.writeTo(buf);

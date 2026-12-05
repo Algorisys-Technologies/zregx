@@ -9,15 +9,25 @@ ideas of [Hyperscan](https://github.com/intel/hyperscan) /
 [Vectorscan](https://github.com/VectorCamp/vectorscan). It is pure Zig, with
 no libc and no C dependencies.
 
-> **Status: early development (0.0.1).** The syntax layer, Unicode support,
-> the Thompson NFA, four matching engines (PikeVM, bounded backtracker,
-> one-pass DFA, lazy DFA) and the meta engine that routes between them are
-> done, and they pass the Rust `regex` test suite. Prefix literals feed SIMD
-> literal searchers that skip ahead in the haystack, and the reverse
-> suffix, reverse inner and reverse anchored strategies handle literals and
-> `$` anchors elsewhere in a pattern. `RegexSet` matches many patterns in
-> one scan. Next: full DFAs, comptime regexes, streaming. The API may change before 1.0. See
-> [todo.md](todo.md) for the roadmap.
+> **Status: early development (0.0.1).** The core features on the roadmap
+> are done and tested: the syntax layer and Unicode tables, five matching
+> engines (PikeVM, bounded backtracker, one-pass DFA, lazy DFA, full DFA),
+> the meta engine that routes between them, SIMD literal prefilters,
+> multi-pattern and overlapping scans, streaming, comptime regexes and a C
+> API. They pass the Rust `regex` test suite. No release is tagged yet, and
+> the API may change before 1.0. See [todo.md](todo.md) for the roadmap.
+
+## Documentation
+
+- [docs/syntax.md](docs/syntax.md): the full pattern syntax reference.
+- [docs/engines.md](docs/engines.md): which API to use (`Regex`, `RegexSet`,
+  scans, full DFAs, streams, C), match semantics, and how engines are
+  chosen.
+- [docs/performance.md](docs/performance.md): what makes searches fast or
+  slow, with current benchmark numbers.
+- API reference: run `zig build docs`, then serve `zig-out/docs` with any
+  web server (for example `python3 -m http.server -d zig-out/docs`).
+  Browsers do not load it from a `file://` URL.
 
 ## Contents
 
@@ -47,7 +57,14 @@ no libc and no C dependencies.
   Database and checked against Rust's tables: there are zero differences.
 - **Byte mode.** Turn off Unicode and UTF-8 checks to match arbitrary bytes.
 - **Multiple patterns in one regex.** Every match reports which pattern
-  matched.
+  matched. `RegexSet` says which patterns match in one scan, and `scan`
+  reports every match end of every pattern to a callback, Hyperscan style.
+- **Full DFAs and comptime regexes.** Build a DFA ahead of time, save it as
+  bytes, load it without copying, or embed it at compile time as a matcher
+  that needs no allocator and no cache.
+- **Streaming.** Feed input in chunks, with the same answer as one big
+  scan. Also vectored scans and a `std.Io.Reader` adapter.
+- **C API.** `zregx.h` with static and shared libraries, no libc needed.
 - **Explicit memory.** Every allocating function takes an
   `std.mem.Allocator`. A compiled `Regex` is immutable and can be shared
   between threads. Per-search scratch memory lives in a `Cache` that you own,
@@ -189,9 +206,19 @@ set.matches(&cache, "foobar", &found);
 // found.contains(0) and found.contains(2) and found.contains(3); not 1
 ```
 
-`matchesInput` takes an `Input` for sub-spans and anchored scans. A set
-says which patterns match, not where; use `Regex.compileMany` for match
-positions.
+`matchesInput` takes an `Input` for sub-spans and anchored scans. To learn
+where each pattern matches, use `scan` or `overlappingEnds` (every match
+end), or `findEachPattern` on a `Regex.compileMany` (each pattern's own
+leftmost match). [docs/engines.md](docs/engines.md) has examples.
+
+### Full DFAs, streams and C
+
+These have their own sections in [docs/engines.md](docs/engines.md):
+
+- `zregx.engine.dfa`: full DFAs (`buildDense`, `toBytes`, `denseFromBytes`)
+  and comptime regexes (`comptimeRegex`, with the `addDfaRegex` build step).
+- `zregx.StreamDatabase`: streaming, vectored and `std.Io.Reader` scans.
+- `include/zregx.h`: the C API (`zig build lib`).
 
 ### Replacing, splitting and escaping
 
@@ -210,7 +237,8 @@ positions.
 
 ## Pattern syntax
 
-The syntax is the same as Rust `regex`. Summary:
+The syntax is the same as Rust `regex`. Summary (the full reference, with
+tested examples, is [docs/syntax.md](docs/syntax.md)):
 
 | Syntax | Meaning |
 |---|---|
@@ -285,10 +313,11 @@ pattern ─► Parser ─► AST ─► Translator ─► HIR ─► NFA compile
               ┌─────────────┬──────────────────┬───────────────────┼───────────────┐
               ▼             ▼                  ▼                   ▼               ▼
            PikeVM    Bounded backtracker   One-pass DFA        Lazy DFA        Full DFA
-       (always works)  (small inputs)    (anchored + groups)  (fast scans)   (planned)
+       (always works)  (small inputs)    (anchored + groups)  (fast scans)  (ahead of time)
               └─────────────┴──────────────────┴───────────────────┴───────────────┘
                                          ▼
-                          meta engine: picks an engine and a prefilter per pattern
+                meta engine (Regex, RegexSet): picks an engine and a prefilter
+                stream: lazy DFA + NFA simulation, state kept between chunks
 ```
 
 - **Syntax** (`src/syntax/`). A parser turns the pattern into an AST that
@@ -323,29 +352,33 @@ pattern ─► Parser ─► AST ─► Translator ─► HIR ─► NFA compile
   them with SIMD `memchr`/`memmem`, Teddy or Aho-Corasick. The lazy DFA jumps
   to the next candidate whenever no match is in progress. A pattern that is
   only literals (no groups or assertions) skips the regex engines entirely.
+  A prefilter that finds candidates too often is switched off for the rest
+  of the search.
+- **Full DFA** (`src/engine/dfa/`). Determinizes the whole NFA ahead of
+  time, with optional minimization and a sparse form. Serializes to bytes
+  that load without copying, and loads at comptime.
+- **Streams** (`src/stream/`). Hyperscan-style stream mode: a small
+  per-stream state, a per-thread scratch, and the same answers however the
+  input is split.
 
 ## Performance
 
-Early numbers, from a 4 MiB haystack of English-like words, ReleaseFast, on
-a shared and busy x86-64 machine (AVX2). Throughput of `findIter`:
+`zig build bench` (ReleaseFast) on its 8 MiB corpus, on a shared x86-64
+machine with AVX2:
 
-| Pattern | PikeVM only | Meta engine | Meta + literals |
-|---|---|---|---|
-| `Sherlock Holmes` (no match) | 31 MB/s | 418 MB/s | 11.5 GB/s |
-| `(?i)sherlock\|holmes` (no match) | 19 MB/s | 429 MB/s | 11.7 GB/s |
-| `Lon[a-z]+` (57k matches) | 33 MB/s | 339 MB/s | 767 MB/s |
-| `[a-z]+ing` (57k matches) | 21 MB/s | 344 MB/s | 313 MB/s |
+| Pattern | MB/s |
+|---|---|
+| `Sherlock Holmes` (rare literal) | 13,211 |
+| `Sherlock\|Holmes\|Watson\|Irene\|Adler` | 1,845 |
+| `Lon[a-z]+` | 1,271 |
+| `\w+\s+Holmes\s+\w+` (inner literal) | 1,388 |
+| `(\d{4})-(\d{2})-(\d{2})` with captures | 1,010 |
+| `\bcaf\w\b` (Unicode `\b`, slowest case) | 29 |
 
-Literals that are not at the start of a pattern use Rust's reverse
-strategies: find the literal, then run a reverse DFA back to the match start.
-On the same text, `\w+ jumps` (reverse suffix) went from about 450 MB/s to
-1.3 GB/s and `\w+\s+Holmes\s+\w+` (reverse inner) from 430 MB/s to
-1.36 GB/s. `\d+$` (reverse anchored) scans only from the end. `[a-z]+ing`
-stays on the core path, as in Rust: the class can contain the literal, so
-the reverse search could not prove the match start. Run `zig build bench` (always ReleaseFast) for the current numbers on a
-generated 8 MiB corpus; `zig build bench -- <substring>` runs a subset. A
-[rebar](https://github.com/BurntSushi/rebar) engine definition, for direct
-comparison with Rust, PCRE2, RE2 and Hyperscan, comes later.
+[docs/performance.md](docs/performance.md) has the full table and explains
+what makes a search fast or slow. `zig build rebar-runner` builds a
+[rebar](https://github.com/BurntSushi/rebar) runner for direct comparison
+with Rust, PCRE2, RE2 and Hyperscan; see `bench/rebar/engines.toml`.
 
 ## Testing
 
@@ -354,7 +387,11 @@ zig build test                        # unit tests + the Rust regex suite, all e
 zig build test -Dsuite-filter=/       # same, and print pass/fail/skip per engine
 zig build test -Dsuite-filter=fowler  # run only suite tests whose group/name contain "fowler"
 zig build test-unit                   # unit tests only
+zig build test-c                      # the C API test program
+zig build test-comptime               # comptime / build-time DFA regexes
+zig build test --fuzz                 # fuzz: parser, meta vs PikeVM, stream vs block
 zig build bench                       # throughput benchmark (ReleaseFast)
+zig build docs                        # API reference into zig-out/docs
 zig build gen-unicode -- <ucd-dir>    # regenerate src/unicode/tables.zig from the UCD
 ```
 
@@ -366,13 +403,15 @@ answer it, for example captures on a DFA. Current results:
 
 | Engine | Pass | Fail | Skip |
 |---|---|---|---|
-| `Regex` (public API, meta engine) | 3507 | 0 | 77 |
-| Meta, lazy DFA off / starved cache / PikeVM only | 3507 each | 0 | 77 |
+| `Regex` (public API, meta engine) | 3584 | 0 | 77 |
+| Meta, reverse strategies off / lazy DFA off / starved cache / PikeVM only | 3584 each | 0 | 77 |
 | Meta vs PikeVM-only, 9,000 random literal-heavy searches | all agree | 0 | — |
-| PikeVM | 3507 | 0 | 77 |
-| Bounded backtracker | 3399 | 0 | 185 |
-| Lazy DFA | 3026 | 0 | 558 |
-| One-pass DFA | 500 | 0 | 3084 |
+| PikeVM | 3507 | 0 | 154 |
+| Bounded backtracker | 3399 | 0 | 262 |
+| Lazy DFA | 3026 | 0 | 635 |
+| Full DFA: dense, minimized, sparse, and both loaded from bytes | 3097 each | 0 | 564 |
+| One-pass DFA | 500 | 0 | 3142 |
+| Streams, with and without start of match | 902 each | 0 | 2759 |
 
 The skipped checks:
 
@@ -385,13 +424,21 @@ The skipped checks:
   which it doesn't support (as in Rust).
 - **One-pass DFA, in addition:** regexes that aren't one-pass, and
   unanchored searches.
+- **Full DFAs, in addition:** capture groups, quits on Unicode `\b`, and
+  patterns over the DFA size limits.
+- **Streams, in addition:** everything except "is there a match" and
+  "which patterns match": a stream reports match ends, not
+  leftmost-first spans. Random tests check streams against an
+  independent oracle instead, over random splits of the input.
 
 The "starved" meta variant gives the lazy DFA the smallest cache it
 accepts, so it clears and gives up constantly; that run checks that every
 fallback gives the same answers.
 
 Randomized differential tests also check that each engine agrees with the
-PikeVM.
+PikeVM, that overlapping and per-pattern searches agree with brute force,
+and that streamed input gives the same matches as one block. Every code
+sample in the docs runs as a test (`tests/doc_examples.zig`).
 
 ## Project layout
 
@@ -403,15 +450,20 @@ src/syntax/           parser, AST, HIR, translator, interval sets, errors
 src/unicode/          generated UCD tables (do not edit) + lookups
 src/nfa/              Thompson NFA compiler
 src/engine/           PikeVM, bounded backtracker, one-pass DFA, lazy DFA
-src/meta/             meta engine: picks an engine per search
+src/engine/dfa/       full DFAs: determinize, minimize, dense, sparse, serialize, comptime
+src/meta/             meta engine: picks an engine per search; overlapping searches
 src/set/              RegexSet (which patterns match)
+src/stream/           streaming, vectored and std.Io.Reader scans
+src/c_api.zig         C API (include/zregx.h)
 src/literal/          literal extraction from HIR
 src/prefilter/        SIMD memchr/memmem, Teddy, Aho-Corasick
 src/util/             UTF-8 helpers, look-around matcher, sparse sets
 tests/                test-suite harness and per-engine adapters
 testdata/rust/        vendored Rust regex test suite (MIT)
-tools/                Unicode table generator, TOML→JSON converter
-bench/                throughput benchmark (zig build bench)
+tools/                Unicode table generator, TOML→JSON converter, DFA generator
+bench/                throughput benchmark (zig build bench), rebar runner
+docs/                 syntax reference, engine guide, performance notes
+include/, examples/   C header and C example
 ```
 
 [CLAUDE.md](CLAUDE.md) (also `AGENTS.md`) has the design rules and

@@ -13,6 +13,17 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
     });
 
+    // API reference generated from the `///` comments:
+    // zig build docs, then open zig-out/docs/index.html (through a web
+    // server; browsers block the page's WebAssembly from file:// URLs).
+    const docs_obj = b.addObject(.{ .name = "zregx", .root_module = mod });
+    const docs_step = b.step("docs", "Generate the API reference into zig-out/docs");
+    docs_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = docs_obj.getEmittedDocs(),
+        .install_dir = .prefix,
+        .install_subdir = "docs",
+    }).step);
+
     // Unit tests that live next to the code.
     const unit_tests = b.addTest(.{ .root_module = mod });
     const run_unit = b.addRunArtifact(unit_tests);

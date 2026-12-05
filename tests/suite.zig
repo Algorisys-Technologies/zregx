@@ -14,6 +14,7 @@ test {
     _ = @import("fuzz.zig");
     _ = @import("suite_stream.zig");
     _ = @import("fuzz_stream.zig");
+    _ = @import("doc_examples.zig");
 }
 
 const PikeVMAdapter = struct {

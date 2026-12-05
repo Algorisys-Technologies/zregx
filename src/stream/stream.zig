@@ -45,6 +45,8 @@ const StateID = core.StateID;
 pub const PatternID = core.PatternID;
 pub const Diagnostic = syntax.Diagnostic;
 
+/// Compile options for a `StreamDatabase`. The flag fields match
+/// `zregx.Options`.
 pub const Options = struct {
     /// `i`: case-insensitive matching.
     case_insensitive: bool = false,
@@ -80,6 +82,7 @@ pub const Options = struct {
     diagnostic: ?*Diagnostic = null,
 };
 
+/// Why `StreamDatabase.compile` failed.
 pub const CompileError = error{
     /// The pattern is not valid; see `Options.diagnostic`.
     InvalidPattern,
@@ -205,11 +208,13 @@ pub const StreamDatabase = struct {
         return db;
     }
 
+    /// Free the database. Its streams and scratches must not be used after.
     pub fn destroy(self: *StreamDatabase) void {
         self.nfa.deinit();
         self.gpa.destroy(self);
     }
 
+    /// How many patterns the database was compiled from.
     pub fn patternLen(self: *const StreamDatabase) usize {
         return self.nfa.patternLen();
     }
@@ -282,6 +287,7 @@ pub const Scratch = struct {
         return s;
     }
 
+    /// Free the scratch.
     pub fn deinit(self: *Scratch) void {
         if (self.vector) |*v| v.deinit();
         if (self.cache) |*c| c.deinit();
@@ -320,6 +326,7 @@ pub const Stream = struct {
 
     const Mode = enum { start, dfa, nfa, dead, stopped, finished };
 
+    /// Free the stream's memory.
     pub fn deinit(self: *Stream) void {
         self.repr.deinit(self.gpa);
         self.raw.deinit(self.gpa);

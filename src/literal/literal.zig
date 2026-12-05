@@ -51,9 +51,11 @@ pub const ExtractKind = enum {
     /// Literals that every match ends with.
     suffix,
 
+    /// Whether this extracts prefixes.
     pub fn isPrefix(self: ExtractKind) bool {
         return self == .prefix;
     }
+    /// Whether this extracts suffixes.
     pub fn isSuffix(self: ExtractKind) bool {
         return self == .suffix;
     }
@@ -278,35 +280,46 @@ pub const Literal = struct {
         return lit;
     }
 
+    /// Frees the bytes of the literal.
     pub fn deinit(self: *Literal, gpa: Allocator) void {
         self.bytes.deinit(gpa);
         self.* = undefined;
     }
 
+    /// Returns a copy that owns its own bytes.
     pub fn clone(self: Literal, gpa: Allocator) Allocator.Error!Literal {
         return .{ .bytes = try self.bytes.clone(gpa), .exact = self.exact };
     }
 
+    /// The bytes of the literal. The slice is valid until the literal changes.
     pub fn asBytes(self: Literal) []const u8 {
         return self.bytes.items;
     }
 
+    /// The number of bytes in the literal.
     pub fn len(self: Literal) usize {
         return self.bytes.items.len;
     }
 
+    /// Whether the literal has no bytes.
     pub fn isEmpty(self: Literal) bool {
         return self.len() == 0;
     }
 
+    /// Whether a match of the literal is a full match of the regex, not only a
+    /// part of one.
     pub fn isExact(self: Literal) bool {
         return self.exact;
     }
 
+    /// Marks the literal as only a part of a match. An inexact literal cannot
+    /// grow.
     pub fn makeInexact(self: *Literal) void {
         self.exact = false;
     }
 
+    /// Reverses the bytes in place. Suffix extraction builds literals backwards
+    /// and calls this at the end.
     pub fn reverse(self: *Literal) void {
         std.mem.reverse(u8, self.bytes.items);
     }
@@ -340,6 +353,7 @@ pub const Literal = struct {
         return self.isEmpty() or (self.len() == 1 and rank(self.asBytes()[0]) >= 250);
     }
 
+    /// Whether both literals have the same bytes and the same exactness.
     pub fn eql(a: Literal, b: Literal) bool {
         return a.exact == b.exact and std.mem.eql(u8, a.asBytes(), b.asBytes());
     }
@@ -352,6 +366,7 @@ pub const Literal = struct {
         return std.math.order(@intFromBool(a.exact), @intFromBool(b.exact));
     }
 
+    /// A `lessThan` for `std.mem.sort`, using `order`.
     pub fn lessThan(_: void, a: Literal, b: Literal) bool {
         return order(a, b) == .lt;
     }
@@ -365,6 +380,7 @@ pub const Seq = struct {
     /// null means infinite. Use the methods rather than this field.
     lits: ?LiteralList,
 
+    /// The list type that holds the literals of a finite sequence.
     pub const LiteralList = std.ArrayList(Literal);
 
     /// The finite sequence with no literals. Needs no allocation.
@@ -395,11 +411,13 @@ pub const Seq = struct {
         return seq;
     }
 
+    /// Frees every literal in the sequence.
     pub fn deinit(self: *Seq, gpa: Allocator) void {
         if (self.lits) |*l| freeList(gpa, l);
         self.* = undefined;
     }
 
+    /// Returns a deep copy. The caller owns it and must call `deinit`.
     pub fn clone(self: Seq, gpa: Allocator) Allocator.Error!Seq {
         const src = self.lits orelse return infinite();
         var out = empty();
@@ -441,11 +459,13 @@ pub const Seq = struct {
         try list.append(gpa, l);
     }
 
+    /// Marks every literal as inexact. Does nothing to the infinite sequence.
     pub fn makeInexact(self: *Seq) void {
         const list = if (self.lits) |*x| x else return;
         for (list.items) |*lit| lit.makeInexact();
     }
 
+    /// Frees the literals and makes the sequence infinite.
     pub fn makeInfinite(self: *Seq, gpa: Allocator) void {
         if (self.lits) |*l| freeList(gpa, l);
         self.lits = null;
@@ -619,16 +639,22 @@ pub const Seq = struct {
         try PreferenceTrie.minimize(gpa, list, false);
     }
 
+    /// Cuts every literal to its first `n` bytes. Literals that shrink become
+    /// inexact.
     pub fn keepFirstBytes(self: *Seq, n: usize) void {
         const list = if (self.lits) |*x| x else return;
         for (list.items) |*lit| lit.keepFirstBytes(n);
     }
 
+    /// Cuts every literal to its last `n` bytes. Literals that shrink become
+    /// inexact.
     pub fn keepLastBytes(self: *Seq, n: usize) void {
         const list = if (self.lits) |*x| x else return;
         for (list.items) |*lit| lit.keepLastBytes(n);
     }
 
+    /// Whether the sequence is finite. The infinite sequence means extraction
+    /// gave up.
     pub fn isFinite(self: Seq) bool {
         return self.lits != null;
     }

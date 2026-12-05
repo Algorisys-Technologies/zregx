@@ -20,12 +20,16 @@ const Input = core.Input;
 const MatchKind = core.MatchKind;
 const HalfMatch = core.HalfMatch;
 
+/// A capture slot: a haystack offset, or null if the group did not take part.
 pub const Slot = ?usize;
 
+/// A PikeVM over an NFA. It is read-only and safe to share between threads;
+/// each thread needs its own `Cache`.
 pub const PikeVM = struct {
     nfa: *const NFA,
     match_kind: MatchKind = .leftmost_first,
 
+    /// Makes a new cache sized for the NFA. The caller must call `deinit`.
     pub fn createCache(self: *const PikeVM, gpa: Allocator) Allocator.Error!Cache {
         return Cache.init(gpa, self.nfa);
     }
@@ -251,12 +255,15 @@ const ActiveStates = struct {
     }
 };
 
+/// Mutable scratch for one search at a time. Not shared between threads.
 pub const Cache = struct {
     gpa: Allocator,
     stack: std.ArrayList(Frame),
     curr: ActiveStates,
     next: ActiveStates,
 
+    /// Makes a cache sized for `nfa`, so searches do not allocate. The caller
+    /// must call `deinit`.
     pub fn init(gpa: Allocator, nfa: *const NFA) Allocator.Error!Cache {
         var stack: std.ArrayList(Frame) = .empty;
         // Each state is explored at most once per closure. When explored it
@@ -274,6 +281,7 @@ pub const Cache = struct {
         return .{ .gpa = gpa, .stack = stack, .curr = curr, .next = try ActiveStates.init(gpa, nfa) };
     }
 
+    /// Frees the memory of the cache.
     pub fn deinit(self: *Cache) void {
         self.stack.deinit(self.gpa);
         self.curr.deinit(self.gpa);

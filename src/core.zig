@@ -13,9 +13,11 @@ pub const Span = struct {
     start: usize,
     end: usize,
 
+    /// Number of bytes in the span.
     pub fn len(self: Span) usize {
         return self.end - self.start;
     }
+    /// Whether the span holds no bytes (an empty match).
     pub fn isEmpty(self: Span) bool {
         return self.start == self.end;
     }
@@ -26,12 +28,15 @@ pub const Match = struct {
     pattern: PatternID,
     span: Span,
 
+    /// Offset of the first byte of the match.
     pub fn start(self: Match) usize {
         return self.span.start;
     }
+    /// Offset just past the last byte of the match.
     pub fn end(self: Match) usize {
         return self.span.end;
     }
+    /// Whether the match is empty.
     pub fn isEmpty(self: Match) bool {
         return self.span.isEmpty();
     }
@@ -52,6 +57,7 @@ pub const MatchKind = enum {
     all,
 };
 
+/// Where a search may start a match.
 pub const Anchored = union(enum) {
     /// Matches may start anywhere in the search span.
     no,
@@ -60,6 +66,7 @@ pub const Anchored = union(enum) {
     /// Like `yes`, but only for one pattern.
     pattern: PatternID,
 
+    /// Whether matches must start at the beginning of the span.
     pub fn isAnchored(self: Anchored) bool {
         return self != .no;
     }
@@ -74,27 +81,33 @@ pub const Input = struct {
     /// Stop at the first match end seen, even if a longer match exists.
     earliest: bool = false,
 
+    /// Search all of `haystack`, unanchored.
     pub fn init(haystack: []const u8) Input {
         return .{ .haystack = haystack, .span = .{ .start = 0, .end = haystack.len } };
     }
 
+    /// Start of the search span.
     pub fn start(self: Input) usize {
         return self.span.start;
     }
+    /// End of the search span.
     pub fn end(self: Input) usize {
         return self.span.end;
     }
 
+    /// A copy that searches only `s`. Assertions still see the whole haystack.
     pub fn withSpan(self: Input, s: Span) Input {
         var out = self;
         out.span = s;
         return out;
     }
+    /// A copy with anchoring `a`.
     pub fn withAnchored(self: Input, a: Anchored) Input {
         var out = self;
         out.anchored = a;
         return out;
     }
+    /// A copy with `earliest` set to `e`.
     pub fn withEarliest(self: Input, e: bool) Input {
         var out = self;
         out.earliest = e;
@@ -106,6 +119,8 @@ pub const Input = struct {
         return self.span.start > self.span.end;
     }
 
+    /// Whether `offset` is not inside a UTF-8 sequence. Empty matches in
+    /// UTF-8 mode are only reported at such offsets.
     pub fn isCharBoundary(self: Input, offset: usize) bool {
         return @import("util/utf8.zig").isBoundary(self.haystack, offset);
     }
@@ -116,27 +131,34 @@ pub const PatternSet = struct {
     bits: std.DynamicBitSetUnmanaged = .{},
     count: usize = 0,
 
+    /// A set for pattern IDs `0..capacity`. Free with `deinit`.
     pub fn init(gpa: std.mem.Allocator, capacity: usize) !PatternSet {
         return .{ .bits = try std.DynamicBitSetUnmanaged.initEmpty(gpa, capacity) };
     }
+    /// Free the set's memory.
     pub fn deinit(self: *PatternSet, gpa: std.mem.Allocator) void {
         self.bits.deinit(gpa);
     }
+    /// Add pattern `pid`. Adding it twice has no effect.
     pub fn insert(self: *PatternSet, pid: PatternID) void {
         if (!self.bits.isSet(pid)) {
             self.bits.set(pid);
             self.count += 1;
         }
     }
+    /// Whether pattern `pid` is in the set.
     pub fn contains(self: *const PatternSet, pid: PatternID) bool {
         return self.bits.isSet(pid);
     }
+    /// Whether the set holds no patterns.
     pub fn isEmpty(self: *const PatternSet) bool {
         return self.count == 0;
     }
+    /// Whether the set holds every pattern, so a scan can stop early.
     pub fn isFull(self: *const PatternSet) bool {
         return self.count == self.bits.bit_length;
     }
+    /// Remove every pattern, keeping the memory.
     pub fn clear(self: *PatternSet) void {
         self.bits.unsetAll();
         self.count = 0;

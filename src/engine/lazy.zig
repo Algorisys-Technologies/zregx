@@ -60,6 +60,8 @@ const unknown_id: u32 = tag_unknown;
 // The sentinel states occupy rows 0 (unknown), 1 (dead) and 2 (quit).
 const sentinel_len = 3;
 
+/// The errors a lazy DFA search can return. On `GaveUp` or `Quit` the caller
+/// should run another engine.
 pub const Error = error{
     /// The cache was cleared too often for the progress made.
     GaveUp,
@@ -101,17 +103,20 @@ pub const OverlappingState = struct {
     /// (another search used the cache) invalidates `id`.
     clear_count: u32 = 0,
 
+    /// The match found by the last call, or null when the search is over.
     pub fn getMatch(self: *const OverlappingState) ?HalfMatch {
         return self.mat;
     }
 };
 
+/// The errors `LazyDFA.init` can return.
 pub const BuildError = error{
     /// `Config.cache_capacity` can't hold even a few states.
     CacheTooSmall,
     OutOfMemory,
 };
 
+/// Options for a lazy DFA.
 pub const Config = struct {
     match_kind: core.MatchKind = .leftmost_first,
     /// Upper bound on cache memory, in bytes.
@@ -171,6 +176,9 @@ pub const LazyDFA = struct {
     stride2: u5,
     start_map: [256]Start,
 
+    /// Builds the DFA. It does not allocate; states are built later, in a
+    /// `Cache`. Fails with `CacheTooSmall` when `cache_capacity` is below the
+    /// minimum, unless `skip_cache_capacity_check` is set.
     pub fn init(nfa: *const NFA, config: Config) BuildError!LazyDFA {
         var bounds = nfa.byte_class_boundaries;
         const looks = nfa.look_set_any;
@@ -251,6 +259,8 @@ pub const LazyDFA = struct {
         return (2 + self.nfa.patternLen()) * start_len * @sizeOf(u32) + 6 * n * @sizeOf(StateID);
     }
 
+    /// Makes a new cache for this DFA. Each thread needs its own. The caller
+    /// must call `deinit`.
     pub fn createCache(self: *const LazyDFA, gpa: Allocator) Allocator.Error!Cache {
         return Cache.init(gpa, self);
     }
@@ -1152,8 +1162,11 @@ pub const LazyDFA = struct {
         return .{ .bytes = StateView.init(repr).ids };
     }
 
+    /// An iterator over IDs packed as little-endian `u32` values in a state
+    /// representation.
     pub const StreamIDs = struct {
         bytes: []const u8,
+        /// Returns the next ID, or null at the end.
         pub fn next(self: *StreamIDs) ?u32 {
             if (self.bytes.len < 4) return null;
             const v = std.mem.readInt(u32, self.bytes[0..4], .little);
@@ -1275,6 +1288,7 @@ pub const Cache = struct {
         return c;
     }
 
+    /// Frees all memory of the cache.
     pub fn deinit(self: *Cache) void {
         self.trans.deinit(self.gpa);
         self.states.deinit(self.gpa);
@@ -1313,6 +1327,7 @@ pub const Cache = struct {
         return (@as(u32, 2) << self.stride2) | tag_quit;
     }
 
+    /// The memory this cache has charged to `Config.cache_capacity`, in bytes.
     pub fn memoryUsage(self: *const Cache) usize {
         return self.trans.items.len * @sizeOf(u32) + self.repr_bytes + self.states.items.len * stateOverhead();
     }
@@ -1398,10 +1413,12 @@ pub const LazyRegex = struct {
     fwd: LazyDFA,
     rev: LazyDFA,
 
+    /// The caches for the forward and the reverse DFA.
     pub const RegexCache = struct {
         fwd: Cache,
         rev: Cache,
 
+        /// Frees both caches.
         pub fn deinit(self: *RegexCache) void {
             self.fwd.deinit();
             self.rev.deinit();
@@ -1417,6 +1434,8 @@ pub const LazyRegex = struct {
         return .{ .fwd = try LazyDFA.init(fwd_nfa, config), .rev = try LazyDFA.init(rev_nfa, rev_config) };
     }
 
+    /// Makes caches for both DFAs. Each thread needs its own. The caller must
+    /// call `deinit`.
     pub fn createCache(self: *const LazyRegex, gpa: Allocator) Allocator.Error!RegexCache {
         var f = try self.fwd.createCache(gpa);
         errdefer f.deinit();
@@ -1439,6 +1458,8 @@ pub const LazyRegex = struct {
         return .{ .pattern = end.pattern, .span = .{ .start = start.offset, .end = end.offset } };
     }
 
+    /// Whether the input has a match. It stops at the first match and skips the
+    /// reverse scan. Errors mean "ask another engine".
     pub fn isMatch(self: *const LazyRegex, cache: *RegexCache, input: Input, pre: ?*const Prefilter) Error!bool {
         return (try self.fwd.searchFwd(&cache.fwd, input.withEarliest(true), pre)) != null;
     }

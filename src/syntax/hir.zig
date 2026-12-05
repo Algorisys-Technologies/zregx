@@ -13,7 +13,9 @@ const std = @import("std");
 const interval = @import("interval.zig");
 const Allocator = std.mem.Allocator;
 
+/// A range of Unicode codepoints, used by Unicode classes.
 pub const URange = interval.Range(u21);
+/// A range of bytes, used by byte classes.
 pub const BRange = interval.Range(u8);
 
 /// A zero-width assertion.
@@ -37,6 +39,7 @@ pub const Look = enum(u5) {
     word_start_half_unicode, // \b{start-half}
     word_end_half_unicode, // \b{end-half}
 
+    /// The bit for this assertion in a `LookSet`.
     pub fn bit(self: Look) u32 {
         return @as(u32, 1) << @backingInt(self);
     }
@@ -62,6 +65,8 @@ pub const Look = enum(u5) {
         };
     }
 
+    /// Whether this is a Unicode word assertion. These need Unicode word
+    /// tables, which some engines cannot use.
     pub fn isUnicodeWord(self: Look) bool {
         return switch (self) {
             .word_unicode, .word_unicode_negate, .word_start_unicode, .word_end_unicode, .word_start_half_unicode, .word_end_half_unicode => true,
@@ -70,30 +75,40 @@ pub const Look = enum(u5) {
     }
 };
 
+/// A set of assertions, stored as a bit set so union and test are cheap.
 pub const LookSet = struct {
     bits: u32 = 0,
 
+    /// The set with no assertions.
     pub const empty: LookSet = .{};
+    /// The set with every assertion.
     pub const full: LookSet = .{ .bits = std.math.maxInt(u32) };
 
+    /// A set that holds only `l`.
     pub fn singleton(l: Look) LookSet {
         return .{ .bits = l.bit() };
     }
+    /// Whether `l` is in the set.
     pub fn contains(self: LookSet, l: Look) bool {
         return self.bits & l.bit() != 0;
     }
+    /// Returns a copy of the set with `l` added.
     pub fn insert(self: LookSet, l: Look) LookSet {
         return .{ .bits = self.bits | l.bit() };
     }
+    /// Returns the union of the two sets.
     pub fn unionWith(self: LookSet, o: LookSet) LookSet {
         return .{ .bits = self.bits | o.bits };
     }
+    /// Returns the intersection of the two sets.
     pub fn intersect(self: LookSet, o: LookSet) LookSet {
         return .{ .bits = self.bits & o.bits };
     }
+    /// Whether the set has no assertions.
     pub fn isEmpty(self: LookSet) bool {
         return self.bits == 0;
     }
+    /// Whether the set has any word assertion, ASCII or Unicode.
     pub fn containsWord(self: LookSet) bool {
         const word_bits: u32 = comptime blk: {
             var b: u32 = 0;
@@ -102,27 +117,34 @@ pub const LookSet = struct {
         };
         return self.bits & word_bits != 0;
     }
+    /// Whether the set has any Unicode word assertion.
     pub fn containsWordUnicode(self: LookSet) bool {
         inline for (.{ Look.word_unicode, .word_unicode_negate, .word_start_unicode, .word_end_unicode, .word_start_half_unicode, .word_end_half_unicode }) |l| {
             if (self.contains(l)) return true;
         }
         return false;
     }
+    /// Whether the set has a line anchor (`(?m:^)` or `(?m:$)`, with or without
+    /// CRLF mode).
     pub fn containsAnchorLine(self: LookSet) bool {
         return self.contains(.start_lf) or self.contains(.end_lf) or self.contains(.start_crlf) or self.contains(.end_crlf);
     }
 };
 
+/// A character class: sorted ranges of codepoints or of bytes.
 pub const Class = union(enum) {
     unicode: []const URange,
     bytes: []const BRange,
 
+    /// Whether the class has no members, so it can never match.
     pub fn isEmpty(self: Class) bool {
         return switch (self) {
             inline else => |rs| rs.len == 0,
         };
     }
 
+    /// Whether every member encodes as valid UTF-8. A byte class is UTF-8 only
+    /// if all its bytes are ASCII.
     pub fn isUtf8(self: Class) bool {
         return switch (self) {
             .unicode => true,
@@ -130,6 +152,7 @@ pub const Class = union(enum) {
         };
     }
 
+    /// The fewest bytes one member can take. Returns null for an empty class.
     pub fn minimumLen(self: Class) ?usize {
         return switch (self) {
             .unicode => |rs| if (rs.len == 0) null else utf8Len(rs[0].start),
@@ -137,6 +160,7 @@ pub const Class = union(enum) {
         };
     }
 
+    /// The most bytes one member can take. Returns null for an empty class.
     pub fn maximumLen(self: Class) ?usize {
         return switch (self) {
             .unicode => |rs| if (rs.len == 0) null else utf8Len(rs[rs.len - 1].end),
@@ -145,10 +169,12 @@ pub const Class = union(enum) {
     }
 };
 
+/// The number of bytes needed to encode `c` as UTF-8.
 pub fn utf8Len(c: u21) usize {
     return if (c < 0x80) 1 else if (c < 0x800) 2 else if (c < 0x10000) 3 else 4;
 }
 
+/// A sub-expression repeated between `min` and `max` times.
 pub const Repetition = struct {
     min: u32,
     /// null means unbounded.
@@ -157,6 +183,7 @@ pub const Repetition = struct {
     sub: *const Hir,
 };
 
+/// A capture group around a sub-expression.
 pub const Capture = struct {
     /// Index of the group; the implicit whole-match group is 0, so
     /// explicit groups start at 1.
@@ -165,6 +192,7 @@ pub const Capture = struct {
     sub: *const Hir,
 };
 
+/// The kinds of HIR node.
 pub const Kind = union(enum) {
     empty,
     literal: []const u8,
@@ -176,6 +204,8 @@ pub const Kind = union(enum) {
     alternation: []const Hir,
 };
 
+/// Facts about an expression, computed when it is built. The NFA compiler and
+/// the meta strategy read them to pick fast paths.
 pub const Properties = struct {
     /// Shortest match in bytes; null if the expression can never match.
     minimum_len: ?usize = 0,
@@ -197,10 +227,13 @@ pub const Properties = struct {
     alternation_literal: bool = false,
 };
 
+/// One HIR node and its properties. Build it only through the constructors
+/// below.
 pub const Hir = struct {
     kind: Kind,
     props: Properties,
 
+    /// An expression that matches the empty string.
     pub fn empty() Hir {
         return .{ .kind = .empty, .props = .{} };
     }
@@ -211,10 +244,13 @@ pub const Hir = struct {
         return .{ .kind = .{ .class = c }, .props = classProps(c) };
     }
 
+    /// Whether this expression can never match.
     pub fn isFail(self: Hir) bool {
         return self.kind == .class and self.kind.class.isEmpty();
     }
 
+    /// A literal byte string. The slice is not copied. An empty string becomes
+    /// `empty`.
     pub fn literal(bytes: []const u8) Hir {
         if (bytes.len == 0) return empty();
         return .{ .kind = .{ .literal = bytes }, .props = .{
@@ -234,6 +270,7 @@ pub const Hir = struct {
         return .{ .kind = .{ .class = c }, .props = classProps(c) };
     }
 
+    /// A zero-width assertion.
     pub fn look(l: Look) Hir {
         const s = LookSet.singleton(l);
         return .{ .kind = .{ .look = l }, .props = .{
@@ -245,6 +282,8 @@ pub const Hir = struct {
         } };
     }
 
+    /// A repetition. It simplifies `{0}` to `empty` and `{1}` to the
+    /// sub-expression, and caps repeats of an empty-only sub-expression at one.
     pub fn repetition(arena: Allocator, rep_in: Repetition) Allocator.Error!Hir {
         var rep = rep_in;
         // A sub-expression that only matches the empty string need not repeat.
@@ -282,6 +321,7 @@ pub const Hir = struct {
         return .{ .kind = .{ .repetition = rep }, .props = props };
     }
 
+    /// A capture group. It inherits the properties of the sub-expression.
     pub fn capture(cap: Capture) Hir {
         var props = cap.sub.props;
         props.explicit_captures_len +|= 1;

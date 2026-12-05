@@ -30,6 +30,8 @@ const Allocator = std.mem.Allocator;
 const Span = core.Span;
 const MatchKind = core.MatchKind;
 
+/// A literal searcher that finds candidate match positions for a regex. It is
+/// read-only and safe to share between threads.
 pub const Prefilter = struct {
     /// Owned copies of the literals; `bytes` backs every slice.
     literals: []const []const u8,
@@ -38,6 +40,7 @@ pub const Prefilter = struct {
     min_needle_len: usize,
     imp: Imp,
 
+    /// The searcher that `init` picked for the literals.
     pub const Kind = enum { memchr, memchr2, memchr3, memmem, teddy, aho_corasick };
 
     const Imp = union(Kind) {
@@ -96,6 +99,7 @@ pub const Prefilter = struct {
         };
     }
 
+    /// Frees the literals and the searcher.
     pub fn deinit(self: *Prefilter, gpa: Allocator) void {
         switch (self.imp) {
             .teddy => |*t| t.deinit(gpa),

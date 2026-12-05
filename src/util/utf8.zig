@@ -19,6 +19,8 @@ fn seqLen(b: u8) ?usize {
     };
 }
 
+/// The result of decoding one codepoint: the codepoint, or the first byte of an
+/// invalid sequence.
 pub const Decoded = union(enum) { ok: u21, invalid: u8 };
 
 /// Decode the codepoint at the start of `bytes`.
@@ -47,6 +49,7 @@ fn isLeadingOrInvalid(b: u8) bool {
     return b & 0xC0 != 0x80;
 }
 
+/// Whether `b` is an ASCII word byte: a letter, a digit or `_`.
 pub fn isWordByte(b: u8) bool {
     return switch (b) {
         '0'...'9', 'A'...'Z', 'a'...'z', '_' => true,
@@ -60,11 +63,13 @@ pub const Utf8Sequence = struct {
     ranges: [4]ByteRange,
     len: u8,
 
+    /// The byte ranges of the sequence, one per byte.
     pub fn slice(self: *const Utf8Sequence) []const ByteRange {
         return self.ranges[0..self.len];
     }
 };
 
+/// An inclusive range of bytes.
 pub const ByteRange = struct { start: u8, end: u8 };
 
 /// Splits a codepoint range into UTF-8 byte-range sequences, skipping
@@ -78,6 +83,8 @@ pub const Utf8Sequences = struct {
 
     const R = struct { start: u32, end: u32 };
 
+    /// An iterator over the UTF-8 sequences for the codepoints `start` to
+    /// `end`, both inclusive.
     pub fn init(start: u21, end: u21) Utf8Sequences {
         var it: Utf8Sequences = .{};
         it.push(start, end);
@@ -91,6 +98,7 @@ pub const Utf8Sequences = struct {
 
     const max_scalar = [_]u32{ 0x7F, 0x7FF, 0xFFFF, 0x10FFFF };
 
+    /// Returns the next sequence, or null when the range is done.
     pub fn next(self: *Utf8Sequences) ?Utf8Sequence {
         outer: while (self.sp > 0) {
             self.sp -= 1;

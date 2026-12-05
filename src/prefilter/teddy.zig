@@ -155,6 +155,7 @@ pub const Teddy = struct {
         return t;
     }
 
+    /// Frees the memory of the searcher.
     pub fn deinit(self: *Teddy, gpa: std.mem.Allocator) void {
         gpa.free(self.bucket_ids);
         self.* = undefined;

@@ -21,6 +21,8 @@ const Diagnostic = err_mod.Diagnostic;
 const UClass = interval.IntervalSet(u21);
 const BClass = interval.IntervalSet(u8);
 
+/// Options for the translator. The flag fields are the defaults before inline
+/// flags apply.
 pub const Config = struct {
     /// When true, the translated regex may only match valid UTF-8, and
     /// patterns that could match invalid UTF-8 are errors.
@@ -35,8 +37,12 @@ pub const Config = struct {
     crlf: bool = false,
 };
 
+/// The errors `translate` can return. `Syntax` means a bad pattern; `diag` has
+/// the details.
 pub const Error = error{ Syntax, OutOfMemory };
 
+/// Turns `tree` into HIR. All nodes are allocated in `arena`. On a syntax
+/// error, `diag` (if given) says what and where.
 pub fn translate(arena: Allocator, pattern: []const u8, tree: ast.Ast, config: Config, diag: ?*Diagnostic) Error!Hir {
     _ = pattern;
     var t: Translator = .{
@@ -469,6 +475,8 @@ pub fn caseFoldBytes(arena: Allocator, cls: *BClass) Allocator.Error!void {
     cls.canonicalize();
 }
 
+/// The byte ranges of a POSIX class such as `[:alpha:]`. The slice is static,
+/// so the caller must not free it.
 pub fn asciiClass(kind: ast.ClassAsciiKind) []const BClass.R {
     const R = BClass.R;
     return switch (kind) {

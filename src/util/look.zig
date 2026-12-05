@@ -9,10 +9,13 @@ const Look = @import("../syntax/hir.zig").Look;
 const utf8 = @import("utf8.zig");
 const unicode = @import("../unicode/unicode.zig");
 
+/// Evaluates assertions. It holds the line terminator, since `(?m:^)` and
+/// `(?m:$)` depend on it.
 pub const LookMatcher = struct {
     /// The byte used by `(?m:^)` and `(?m:$)`.
     line_terminator: u8 = '\n',
 
+    /// Whether assertion `look` holds at offset `at` of haystack `h`.
     pub fn matches(self: LookMatcher, look: Look, h: []const u8, at: usize) bool {
         return switch (look) {
             .start => at == 0,

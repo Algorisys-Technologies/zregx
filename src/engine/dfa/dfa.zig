@@ -59,14 +59,17 @@ pub const StartKind = enum(u8) {
     unanchored,
     anchored,
 
+    /// Whether unanchored start states are built.
     pub fn hasUnanchored(k: StartKind) bool {
         return k != .anchored;
     }
+    /// Whether anchored start states are built.
     pub fn hasAnchored(k: StartKind) bool {
         return k != .unanchored;
     }
 };
 
+/// How to build a full DFA.
 pub const Config = struct {
     match_kind: core.MatchKind = .leftmost_first,
     start_kind: StartKind = .both,
@@ -86,6 +89,7 @@ pub const Config = struct {
     determinize_size_limit: ?usize = 64 << 20,
 };
 
+/// Why building a full DFA failed.
 pub const BuildError = error{
     /// The DFA would exceed `Config.dfa_size_limit`.
     DfaTooBig,
@@ -96,6 +100,7 @@ pub const BuildError = error{
     OutOfMemory,
 };
 
+/// Why a full-DFA search did not answer.
 pub const SearchError = error{
     /// The search saw a quit byte (see module docs). Retry with an engine
     /// that handles it, such as the PikeVM.
@@ -122,6 +127,8 @@ pub const DeserializeError = error{
 
 /// Serialized DFAs must start at an address aligned to this.
 pub const serialize_alignment = 8;
+/// Format version of serialized DFAs. Loading another version fails
+/// with `error.UnsupportedVersion`.
 pub const serialize_version: u32 = 1;
 
 /// What precedes the search start; it picks the start state. Same as the
@@ -172,6 +179,7 @@ pub const Alphabet = struct {
         return @as(usize, self.class_len) + 1;
     }
 
+    /// The end-of-input column of the transition table.
     pub fn eoi(self: *const Alphabet) usize {
         return self.class_len;
     }

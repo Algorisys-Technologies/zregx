@@ -67,9 +67,11 @@ pub fn ComptimeDFA(comptime bytes: []const u8) type {
         pub inline fn isMatchState(_: Self, sid: u32) bool {
             return sid >= d.min_match and sid <= d.max_match;
         }
+        /// How many patterns match in match state `sid`.
         pub fn matchLen(_: Self, sid: u32) usize {
             return dense.matchLen(sid);
         }
+        /// The `i`th pattern of match state `sid`.
         pub fn matchPattern(_: Self, sid: u32, i: usize) core.PatternID {
             return dense.matchPattern(sid, i);
         }
@@ -85,9 +87,11 @@ pub fn ComptimeDFA(comptime bytes: []const u8) type {
         pub inline fn getMatchKind(_: Self) core.MatchKind {
             return d.match_kind;
         }
+        /// How many patterns the DFA was built from.
         pub fn patternLen(_: Self) usize {
             return d.pattern_len;
         }
+        /// The start state for this anchoring and what precedes the search.
         pub fn startState(_: Self, anchored: core.Anchored, kind: dfa.Start) dfa.SearchError!u32 {
             return dense.startState(anchored, kind);
         }

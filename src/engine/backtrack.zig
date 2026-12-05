@@ -35,14 +35,17 @@ const PatternID = core.PatternID;
 const Input = core.Input;
 const HalfMatch = core.HalfMatch;
 
+/// A capture slot: a haystack offset, or null if the group did not take part.
 pub const Slot = ?usize;
 
+/// Options for the bounded backtracker.
 pub const Config = struct {
     /// Heap memory, in bytes, for the visited bitset. Rust's default is
     /// 256 KiB. A bigger value raises `maxHaystackLen()`.
     visited_capacity: usize = 256 * (1 << 10),
 };
 
+/// The errors a backtracker search can return.
 pub const Error = error{
     /// The search span needs more visited bits than `visited_capacity`
     /// allows. Use another engine.
@@ -56,10 +59,14 @@ pub fn minVisitedCapacity(nfa: *const NFA, input: Input) usize {
     return divCeil(nfa.states.len * (input.span.len() + 1), 8);
 }
 
+/// A bounded backtracker over an NFA. It is read-only and safe to share between
+/// threads; each thread needs its own `Cache`.
 pub const BoundedBacktracker = struct {
     nfa: *const NFA,
     config: Config = .{},
 
+    /// Makes a new, empty cache. It grows on the first search. The caller must
+    /// call `deinit`.
     pub fn createCache(self: *const BoundedBacktracker, gpa: Allocator) Allocator.Error!Cache {
         _ = self;
         return Cache.init(gpa);
@@ -267,10 +274,12 @@ pub const Cache = struct {
     stack: std.ArrayList(Frame) = .empty,
     visited: Visited = .{},
 
+    /// Makes an empty cache. It does not allocate until the first search.
     pub fn init(gpa: Allocator) Allocator.Error!Cache {
         return .{ .gpa = gpa };
     }
 
+    /// Frees the memory of the cache.
     pub fn deinit(self: *Cache) void {
         self.stack.deinit(self.gpa);
         self.visited.bitset.deinit(self.gpa);

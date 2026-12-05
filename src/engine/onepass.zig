@@ -46,8 +46,10 @@ const Input = core.Input;
 const MatchKind = core.MatchKind;
 const Look = hir.Look;
 
+/// A capture slot: a haystack offset, or null if the group did not take part.
 pub const Slot = ?usize;
 
+/// Options for a one-pass DFA.
 pub const Config = struct {
     match_kind: MatchKind = .leftmost_first,
     /// Also build a start state per pattern, for `Anchored.pattern`
@@ -60,6 +62,8 @@ pub const Config = struct {
     size_limit: ?usize = null,
 };
 
+/// The errors `DFA.build` can return. Each one means the caller should use
+/// another engine.
 pub const BuildError = error{
     /// The regex is not one-pass, or it has more than 16 explicit groups.
     NotOnePass,
@@ -71,6 +75,7 @@ pub const BuildError = error{
     OutOfMemory,
 };
 
+/// The errors a one-pass search can return.
 pub const SearchError = error{
     /// One-pass DFAs only run anchored searches. `Anchored.pattern` needs
     /// `Config.starts_for_each_pattern`.
@@ -181,6 +186,9 @@ fn looksHold(lm: LookMatcher, set: u32, hay: []const u8, at: usize) bool {
 
 const dead: StateID = 0;
 
+/// A one-pass DFA. It reports captures in one forward scan, but only for
+/// anchored searches on regexes with no ambiguity. It is read-only after build;
+/// each thread needs its own `Cache`.
 pub const DFA = struct {
     gpa: Allocator,
     nfa: *const NFA,
@@ -206,23 +214,28 @@ pub const DFA = struct {
         return b.build();
     }
 
+    /// Frees the memory of the DFA.
     pub fn deinit(self: *DFA) void {
         self.gpa.free(self.table);
         self.gpa.free(self.starts);
     }
 
+    /// Makes a new cache for this DFA. The caller must call `deinit`.
     pub fn createCache(self: *const DFA, gpa: Allocator) Allocator.Error!Cache {
         return Cache.init(gpa, self);
     }
 
+    /// The number of patterns in the DFA.
     pub fn patternLen(self: *const DFA) usize {
         return self.nfa.patternLen();
     }
 
+    /// The number of DFA states.
     pub fn stateLen(self: *const DFA) usize {
         return self.table.len >> self.stride2;
     }
 
+    /// The heap memory the DFA uses, in bytes.
     pub fn memoryUsage(self: *const DFA) usize {
         return self.table.len * @sizeOf(u64) + self.starts.len * @sizeOf(StateID);
     }
@@ -349,6 +362,7 @@ pub const Cache = struct {
     /// for the UTF-8 empty-match check, so searches never allocate.
     implicit_slots: []Slot,
 
+    /// Makes a cache sized for `dfa`. The caller must call `deinit`.
     pub fn init(gpa: Allocator, dfa: *const DFA) Allocator.Error!Cache {
         const n = dfa.nfa.group_info.slot_len - dfa.explicit_slot_start;
         const s = try gpa.alloc(Slot, n);
@@ -358,6 +372,7 @@ pub const Cache = struct {
         return .{ .gpa = gpa, .explicit_slots = s, .implicit_slots = imp };
     }
 
+    /// Frees the memory of the cache.
     pub fn deinit(self: *Cache) void {
         self.gpa.free(self.explicit_slots);
         self.gpa.free(self.implicit_slots);

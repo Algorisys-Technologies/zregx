@@ -51,6 +51,7 @@ pub const SimCache = struct {
     /// Matches at the current position; at most one per pattern.
     found: std.ArrayList(Hit),
 
+    /// Makes a cache sized for `nfa`. The caller must call `deinit`.
     pub fn init(gpa: Allocator, nfa: *const NFA) Allocator.Error!SimCache {
         const n = nfa.states.len;
         var c: SimCache = .{
@@ -82,6 +83,7 @@ pub const SimCache = struct {
         return c;
     }
 
+    /// Frees the memory of the cache.
     pub fn deinit(self: *SimCache, gpa: Allocator) void {
         self.curr.deinit(gpa);
         self.next.deinit(gpa);

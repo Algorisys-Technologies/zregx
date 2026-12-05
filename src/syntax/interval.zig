@@ -6,11 +6,13 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
+/// An inclusive range `[start, end]` of `T` values.
 pub fn Range(comptime T: type) type {
     return struct {
         start: T,
         end: T,
 
+        /// A range from `a` to `b`. The ends are swapped if `a > b`.
         pub fn init(a: T, b: T) @This() {
             return if (a <= b) .{ .start = a, .end = b } else .{ .start = b, .end = a };
         }
@@ -34,22 +36,29 @@ fn Bound(comptime T: type) type {
     };
 }
 
+/// A set of `T` values, stored as sorted, non-overlapping ranges. Set
+/// operations keep this canonical form.
 pub fn IntervalSet(comptime T: type) type {
     return struct {
         const Self = @This();
+        /// The range type that this set stores.
         pub const R = Range(T);
         const B = Bound(T);
 
         ranges: std.ArrayList(R) = .empty,
 
+        /// Frees the memory of the set.
         pub fn deinit(self: *Self, gpa: Allocator) void {
             self.ranges.deinit(gpa);
         }
 
+        /// Returns a copy of the set. The caller owns the copy.
         pub fn clone(self: *const Self, gpa: Allocator) Allocator.Error!Self {
             return .{ .ranges = try self.ranges.clone(gpa) };
         }
 
+        /// Builds a set from ranges in any order. The ranges are copied and
+        /// made canonical.
         pub fn fromSlice(gpa: Allocator, rs: []const R) Allocator.Error!Self {
             var s: Self = .{};
             try s.ranges.appendSlice(gpa, rs);
@@ -57,10 +66,12 @@ pub fn IntervalSet(comptime T: type) type {
             return s;
         }
 
+        /// The ranges of the set, sorted and non-overlapping.
         pub fn items(self: *const Self) []const R {
             return self.ranges.items;
         }
 
+        /// Whether the set has no members.
         pub fn isEmpty(self: *const Self) bool {
             return self.ranges.items.len == 0;
         }
@@ -71,6 +82,7 @@ pub fn IntervalSet(comptime T: type) type {
             self.canonicalize();
         }
 
+        /// Sorts the ranges and merges those that overlap or touch.
         pub fn canonicalize(self: *Self) void {
             const rs = self.ranges.items;
             if (rs.len <= 1) return;
@@ -94,11 +106,13 @@ pub fn IntervalSet(comptime T: type) type {
             return a.start < b.start or (a.start == b.start and a.end < b.end);
         }
 
+        /// Adds every member of `other` to this set.
         pub fn unionWith(self: *Self, gpa: Allocator, other: *const Self) Allocator.Error!void {
             try self.ranges.appendSlice(gpa, other.ranges.items);
             self.canonicalize();
         }
 
+        /// Keeps only the members that are also in `other`.
         pub fn intersect(self: *Self, gpa: Allocator, other: *const Self) Allocator.Error!void {
             var out: std.ArrayList(R) = .empty;
             errdefer out.deinit(gpa);
@@ -116,6 +130,7 @@ pub fn IntervalSet(comptime T: type) type {
             self.ranges = out;
         }
 
+        /// Removes every member of `other` from this set.
         pub fn difference(self: *Self, gpa: Allocator, other: *const Self) Allocator.Error!void {
             var out: std.ArrayList(R) = .empty;
             errdefer out.deinit(gpa);
@@ -143,6 +158,7 @@ pub fn IntervalSet(comptime T: type) type {
             self.ranges = out;
         }
 
+        /// Keeps the members that are in exactly one of the two sets.
         pub fn symmetricDifference(self: *Self, gpa: Allocator, other: *const Self) Allocator.Error!void {
             var inter = try self.clone(gpa);
             defer inter.deinit(gpa);
@@ -151,6 +167,8 @@ pub fn IntervalSet(comptime T: type) type {
             try self.difference(gpa, &inter);
         }
 
+        /// Replaces the set with its complement over the whole domain. For
+        /// codepoints the surrogates stay out.
         pub fn negate(self: *Self, gpa: Allocator) Allocator.Error!void {
             var out: std.ArrayList(R) = .empty;
             errdefer out.deinit(gpa);
@@ -168,6 +186,7 @@ pub fn IntervalSet(comptime T: type) type {
             self.ranges = out;
         }
 
+        /// Whether both sets have the same members.
         pub fn eql(self: *const Self, other: *const Self) bool {
             if (self.ranges.items.len != other.ranges.items.len) return false;
             for (self.ranges.items, other.ranges.items) |a, b| {
@@ -176,11 +195,13 @@ pub fn IntervalSet(comptime T: type) type {
             return true;
         }
 
+        /// Whether every member is below 0x80.
         pub fn isAscii(self: *const Self) bool {
             const rs = self.ranges.items;
             return rs.len == 0 or rs[rs.len - 1].end <= 0x7F;
         }
 
+        /// Whether `x` is a member. Uses a binary search.
         pub fn contains(self: *const Self, x: T) bool {
             const rs = self.ranges.items;
             var lo: usize = 0;

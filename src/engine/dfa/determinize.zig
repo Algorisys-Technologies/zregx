@@ -33,7 +33,9 @@ const Start = dfa.Start;
 const Config = dfa.Config;
 const BuildError = dfa.BuildError;
 
+/// The index of the dead state in a `Raw` DFA.
 pub const dead_index: u32 = 0;
+/// The index of the quit state in a `Raw` DFA.
 pub const quit_index: u32 = 1;
 
 /// A range of `Raw.pids`.
@@ -59,6 +61,7 @@ pub const Raw = struct {
     /// one per pattern if `flags.starts_for_each_pattern`.
     starts: []u32 = &.{},
 
+    /// Frees the memory of the DFA.
     pub fn deinit(self: *Raw) void {
         self.trans.deinit(self.gpa);
         self.match_ranges.deinit(self.gpa);
@@ -66,18 +69,23 @@ pub const Raw = struct {
         self.gpa.free(self.starts);
     }
 
+    /// The number of columns per state, a power of two.
     pub fn stride(self: *const Raw) usize {
         return @as(usize, 1) << self.stride2;
     }
 
+    /// The number of states.
     pub fn stateLen(self: *const Raw) usize {
         return self.match_ranges.items.len;
     }
 
+    /// The state that state `s` goes to on `column` (a byte class, or the
+    /// end-of-input column).
     pub fn next(self: *const Raw, s: u32, column: usize) u32 {
         return self.trans.items[(@as(usize, s) << self.stride2) + column];
     }
 
+    /// The patterns that match in state `s`. Empty for a non-match state.
     pub fn matchPids(self: *const Raw, s: u32) []const PatternID {
         const r = self.match_ranges.items[s];
         return self.pids.items[r.start..][0..r.len];
@@ -99,6 +107,8 @@ pub const Raw = struct {
         return @intCast(index);
     }
 
+    /// The number of start-state sets: unanchored, anchored, then one per
+    /// pattern if `starts_for_each_pattern` is set.
     pub fn numStartModes(self: *const Raw) usize {
         return 2 + if (self.flags.starts_for_each_pattern) @as(usize, self.pattern_len) else 0;
     }

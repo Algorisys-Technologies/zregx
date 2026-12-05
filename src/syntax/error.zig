@@ -54,6 +54,7 @@ pub const ErrorKind = enum {
     nfa_too_big,
     too_many_patterns,
 
+    /// A short, human-readable description of the error.
     pub fn message(self: ErrorKind) []const u8 {
         return switch (self) {
             .capture_limit_exceeded => "exceeded the maximum number of capturing groups",
@@ -112,6 +113,7 @@ pub const Diagnostic = struct {
     /// Which pattern, when compiling several.
     pattern_index: usize = 0,
 
+    /// A short, human-readable description of the error.
     pub fn message(self: Diagnostic) []const u8 {
         return self.kind.message();
     }

@@ -14,6 +14,7 @@ const tables = @import("tables.zig");
 /// An inclusive range of codepoints.
 pub const Range = struct { start: u21, end: u21 };
 
+/// Why a `\p{...}` name did not resolve.
 pub const LookupError = error{ PropertyNotFound, PropertyValueNotFound };
 
 /// The Unicode version of the generated tables.

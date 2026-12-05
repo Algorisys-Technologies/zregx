@@ -21,6 +21,8 @@ pub const ScanMatch = meta_mod.ScanMatch;
 pub const ScanAction = meta_mod.ScanAction;
 pub const StartMode = meta_mod.StartMode;
 
+/// Compile options. The flag fields act like the inline flags (`i m s U x u R`)
+/// for the whole pattern; an inline flag in the pattern overrides them.
 pub const Options = struct {
     /// `i`: case-insensitive matching (Unicode simple case folding).
     case_insensitive: bool = false,
@@ -49,6 +51,7 @@ pub const Options = struct {
     diagnostic: ?*Diagnostic = null,
 };
 
+/// Why `Regex.compile` failed.
 pub const CompileError = error{
     /// The pattern is not valid; see `Options.diagnostic`.
     InvalidPattern,
@@ -57,6 +60,9 @@ pub const CompileError = error{
     OutOfMemory,
 };
 
+/// A compiled regex: one or more patterns behind the meta engine. Immutable
+/// after `compile`, so one `Regex` can be shared by many threads; each
+/// thread searches with its own `Cache`. All searches run in O(m · n) time.
 pub const Regex = struct {
     gpa: Allocator,
     meta: *meta_mod.Meta,
@@ -110,10 +116,13 @@ pub const Regex = struct {
         return .{ .gpa = gpa, .meta = meta, .nfa = &meta.nfa, .utf8 = opts.utf8 };
     }
 
+    /// Free the regex. Caches and captures made from it must not be used after.
     pub fn deinit(self: *Regex) void {
         self.meta.destroy();
     }
 
+    /// Make the scratch memory searches need. One cache per thread; a warm
+    /// cache makes searches allocation-free.
     pub fn createCache(self: *const Regex, gpa: Allocator) Allocator.Error!Cache {
         return .{ .meta = try self.meta.createCache(gpa) };
     }
@@ -125,6 +134,7 @@ pub const Regex = struct {
         return .{ .gpa = gpa, .slots = slots, .pattern = null, .group_info = &self.nfa.group_info };
     }
 
+    /// How many patterns the regex was compiled from.
     pub fn patternLen(self: *const Regex) usize {
         return self.nfa.patternLen();
     }
@@ -139,10 +149,13 @@ pub const Regex = struct {
         return self.nfa.group_info.names[pid];
     }
 
+    /// Whether the regex matches anywhere in `haystack`. The cheapest search:
+    /// it stops at the first match end it sees and finds no match bounds.
     pub fn isMatch(self: *const Regex, cache: *Cache, haystack: []const u8) bool {
         return self.isMatchInput(cache, Input.init(haystack));
     }
 
+    /// `isMatch` over an `Input`: a sub-span, anchoring or a single pattern.
     pub fn isMatchInput(self: *const Regex, cache: *Cache, input: Input) bool {
         return self.meta.isMatch(&cache.meta, input);
     }
@@ -164,6 +177,8 @@ pub const Regex = struct {
         return self.searchCaptures(cache, Input.init(haystack), caps);
     }
 
+    /// `captures` over an `Input`. Returns false (and clears `caps`) if
+    /// nothing matches.
     pub fn searchCaptures(self: *const Regex, cache: *Cache, input: Input, caps: *Captures) bool {
         @memset(caps.slots, null);
         caps.pattern = self.meta.searchSlots(&cache.meta, input, caps.slots);
@@ -236,6 +251,7 @@ pub const Regex = struct {
         return .{ .re = self, .cache = cache, .input = Input.init(haystack) };
     }
 
+    /// `findIter` over an `Input`: iterate within `input.span` only.
     pub fn findIterInput(self: *const Regex, cache: *Cache, input: Input) FindIter {
         return .{ .re = self, .cache = cache, .input = input };
     }
@@ -246,6 +262,7 @@ pub const Regex = struct {
         return .{ .re = self, .cache = cache, .input = Input.init(haystack), .caps = caps };
     }
 
+    /// `capturesIter` over an `Input`.
     pub fn capturesIterInput(self: *const Regex, cache: *Cache, input: Input, caps: *Captures) CapturesIter {
         return .{ .re = self, .cache = cache, .input = input, .caps = caps };
     }
@@ -298,6 +315,7 @@ pub const Regex = struct {
 pub const Cache = struct {
     meta: meta_mod.Cache,
 
+    /// Free the cache's memory.
     pub fn deinit(self: *Cache) void {
         self.meta.deinit();
     }
@@ -310,10 +328,12 @@ pub const Captures = struct {
     pattern: ?PatternID,
     group_info: *const nfa_mod.GroupInfo,
 
+    /// Free the slots.
     pub fn deinit(self: *Captures) void {
         self.gpa.free(self.slots);
     }
 
+    /// Whether the last search that filled these captures found a match.
     pub fn isMatch(self: *const Captures) bool {
         return self.pattern != null;
     }
@@ -333,6 +353,8 @@ pub const Captures = struct {
         return .{ .start = start, .end = end };
     }
 
+    /// The span of the group named `group_name`; null if there is no such
+    /// group or it did not participate.
     pub fn name(self: *const Captures, group_name: []const u8) ?Span {
         const pid = self.pattern orelse return null;
         const idx = self.group_info.groupIndex(pid, group_name) orelse return null;
@@ -388,6 +410,7 @@ pub const FindIter = struct {
     input: Input,
     last_match_end: ?usize = null,
 
+    /// The next match, or null when there are no more.
     pub fn next(self: *FindIter) ?Match {
         if (self.input.span.start > self.input.span.end) return null;
         var m = self.re.search(self.cache, self.input) orelse return null;
@@ -402,6 +425,7 @@ pub const FindIter = struct {
     }
 };
 
+/// See `Regex.capturesIter`. Each `next` overwrites the captures.
 pub const CapturesIter = struct {
     re: *const Regex,
     cache: *Cache,
@@ -437,6 +461,7 @@ pub const OverlappingEndIter = struct {
     input: Input,
     state: meta_mod.OverlappingState = .{},
 
+    /// The next match end, or null when there are no more.
     pub fn next(self: *OverlappingEndIter) ?HalfMatch {
         return self.re.meta.searchOverlapping(&self.cache.meta, self.input, &self.state);
     }
@@ -458,11 +483,13 @@ pub const OverlappingIter = struct {
     input: Input,
     state: meta_mod.OverlappingSpanState = .{},
 
+    /// The next match span, or null when there are no more.
     pub fn next(self: *OverlappingIter) ?Match {
         return self.re.meta.searchOverlappingSpan(&self.cache.meta, self.input, &self.state);
     }
 };
 
+/// See `Regex.split`: the pieces of the haystack between matches.
 pub const SplitIter = struct {
     finder: FindIter,
     last: usize,
@@ -470,6 +497,7 @@ pub const SplitIter = struct {
     count: usize = 0,
     done: bool = false,
 
+    /// The next piece, or null when the haystack is used up.
     pub fn next(self: *SplitIter) ?[]const u8 {
         if (self.done) return null;
         const h = self.finder.input.haystack;

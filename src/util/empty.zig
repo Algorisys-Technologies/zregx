@@ -6,6 +6,8 @@
 
 const core = @import("../core.zig");
 
+/// The result type of the `find` callback that `skipSplitsFwd` and
+/// `skipSplitsRev` take: a value and the offset of the match.
 pub fn Found(comptime T: type) type {
     return struct { value: T, offset: usize };
 }
@@ -15,6 +17,8 @@ pub fn skipSplitsFwd(input: core.Input, init_value: anytype, match_offset: usize
     return skipSplits(true, input, init_value, match_offset, ctx, find);
 }
 
+/// The reverse form of `skipSplitsFwd`. It narrows the end of the input instead
+/// of the start. `find(ctx, input)` re-runs the search on the narrowed input.
 pub fn skipSplitsRev(input: core.Input, init_value: anytype, match_offset: usize, ctx: anytype, comptime find: anytype) ?@TypeOf(init_value) {
     return skipSplits(false, input, init_value, match_offset, ctx, find);
 }

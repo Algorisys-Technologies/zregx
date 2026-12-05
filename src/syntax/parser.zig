@@ -18,6 +18,7 @@ const Span = ast.Span;
 const ErrorKind = err_mod.ErrorKind;
 const Diagnostic = err_mod.Diagnostic;
 
+/// Options for the parser.
 pub const Config = struct {
     /// Start in `x` mode.
     ignore_whitespace: bool = false,
@@ -28,6 +29,8 @@ pub const Config = struct {
     octal: bool = false,
 };
 
+/// The errors `parse` can return. `Syntax` means a bad pattern; `diag` has the
+/// details.
 pub const Error = error{ Syntax, OutOfMemory };
 
 /// Parse `pattern`. Every node is allocated in `arena`. On a syntax error,
@@ -1112,6 +1115,8 @@ pub fn isWhitespace(c: u21) bool {
     };
 }
 
+/// Whether `c` has a special meaning in a pattern, so it needs `\` to match
+/// itself.
 pub fn isMetaCharacter(c: u21) bool {
     return switch (c) {
         '\\', '.', '+', '*', '?', '(', ')', '|', '[', ']', '{', '}', '^', '$', '#', '&', '-', '~' => true,
@@ -1119,6 +1124,8 @@ pub fn isMetaCharacter(c: u21) bool {
     };
 }
 
+/// Whether `\c` is a valid escape that matches `c` itself. Letters, digits, `<`
+/// and `>` are not, because they are kept for escapes with a special meaning.
 pub fn isEscapeableCharacter(c: u21) bool {
     if (isMetaCharacter(c)) return true;
     if (c >= 0x80) return false;
