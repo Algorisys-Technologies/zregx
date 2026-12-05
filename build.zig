@@ -1,5 +1,8 @@
 const std = @import("std");
 
+/// Keep in step with `build.zig.zon`; the rebar runner reports it.
+const zon_version = "0.0.1";
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -90,6 +93,77 @@ pub fn build(b: *std.Build) void {
     run_bench.addPassthruArgs();
     const bench_step = b.step("bench", "Run the throughput benchmark (ReleaseFast)");
     bench_step.dependOn(&run_bench.step);
+
+    // C ABI: `zig build lib` installs libzregx.a, libzregx.so (or the
+    // platform's equivalents) and include/zregx.h.
+    const c_api_mod = b.createModule(.{
+        .root_source_file = b.path("src/c_api.zig"),
+        .target = target,
+        .optimize = optimize,
+        // Static archives often end up inside shared objects.
+        .pic = true,
+    });
+    const lib_static = b.addLibrary(.{ .linkage = .static, .name = "zregx", .root_module = c_api_mod });
+    const lib_shared = b.addLibrary(.{ .linkage = .dynamic, .name = "zregx", .root_module = c_api_mod, .version = .{ .major = 0, .minor = 0, .patch = 1 } });
+    // There is no C code inside; the UBSan runtime would only add exported
+    // `__ubsan_handle_*` symbols to Debug builds.
+    lib_shared.bundle_ubsan_rt = false;
+    lib_static.installHeader(b.path("include/zregx.h"), "zregx.h");
+    lib_shared.installHeader(b.path("include/zregx.h"), "zregx.h");
+    const lib_step = b.step("lib", "Build the C static and shared libraries and install zregx.h");
+    lib_step.dependOn(&b.addInstallArtifact(lib_static, .{}).step);
+    lib_step.dependOn(&b.addInstallArtifact(lib_shared, .{}).step);
+
+    // The Zig-side tests of the C API run with the unit tests.
+    // The filter skips the library's own tests, which `run_unit` runs.
+    const c_api_tests = b.addTest(.{ .root_module = c_api_mod, .filters = &.{"c api:"} });
+    const run_c_api_tests = b.addRunArtifact(c_api_tests);
+    test_step.dependOn(&run_c_api_tests.step);
+    unit_step.dependOn(&run_c_api_tests.step);
+
+    // A C program that calls every exported function. Only the test
+    // program links libc (for printf); the library itself does not.
+    const c_test = b.addExecutable(.{
+        .name = "zregx-c-test",
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    c_test.root_module.addCSourceFile(.{ .file = b.path("tests/c/test.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-pedantic" } });
+    c_test.root_module.addIncludePath(b.path("include"));
+    c_test.root_module.linkLibrary(lib_static);
+    const run_c_test = b.addRunArtifact(c_test);
+    const test_c_step = b.step("test-c", "Build and run the C API test program");
+    test_c_step.dependOn(&run_c_test.step);
+
+    // The C example, linked against the shared library.
+    const c_example = b.addExecutable(.{
+        .name = "zregx-c-example",
+        .root_module = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true }),
+    });
+    c_example.root_module.addCSourceFile(.{ .file = b.path("examples/c/example.c"), .flags = &.{ "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic" } });
+    c_example.root_module.addIncludePath(b.path("include"));
+    c_example.root_module.linkLibrary(lib_shared);
+    const run_c_example = b.addRunArtifact(c_example);
+    const example_c_step = b.step("example-c", "Build and run examples/c/example.c against the shared library");
+    example_c_step.dependOn(&run_c_example.step);
+
+    // rebar runner: zig build rebar-runner installs zig-out/bin/zregx-rebar.
+    // It is always optimized, like `bench`.
+    const rebar_opts = b.addOptions();
+    rebar_opts.addOption([]const u8, "version", zon_version);
+    const rebar_exe = b.addExecutable(.{
+        .name = "zregx-rebar",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("bench/rebar/main.zig"),
+            .target = target,
+            .optimize = .ReleaseFast,
+            .imports = &.{
+                .{ .name = "zregx", .module = bench_lib },
+                .{ .name = "build_options", .module = rebar_opts.createModule() },
+            },
+        }),
+    });
+    const rebar_step = b.step("rebar-runner", "Build the rebar benchmark runner (zig-out/bin/zregx-rebar)");
+    rebar_step.dependOn(&b.addInstallArtifact(rebar_exe, .{}).step);
 
     // Regenerate Unicode tables: zig build gen-unicode -- <ucd-dir>
     const gen = b.addExecutable(.{

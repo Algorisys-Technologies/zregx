@@ -85,7 +85,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 
 ## 12. Release
 - [ ] API docs and guide (syntax reference, engine choice, performance notes)
-- [ ] Benchmark suite (`zig build bench`) and rebar engine definition
-- [ ] Continuous fuzzing targets: parser, cross-engine agreement, streaming vs. block
-- [ ] C ABI (`zregx.h`) for use from other languages
+- [x] Benchmark suite (`zig build bench`) and rebar engine definition
+- [x] Continuous fuzzing targets: parser, cross-engine agreement, streaming vs. block
+- [x] C ABI (`zregx.h`) for use from other languages
 - [ ] Tagged release usable via `zig fetch`

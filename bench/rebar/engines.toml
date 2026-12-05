@@ -1,0 +1,71 @@
+# zregx engines for rebar (https://github.com/BurntSushi/rebar).
+#
+# To register zregx in a rebar checkout:
+#
+#   1. Append this file to rebar's `benchmarks/engines.toml`.
+#   2. Set `cwd` below to the path of your zregx checkout, relative to
+#      rebar's `benchmarks/` directory (or absolute).
+#   3. List the engines in the benchmark definitions you want to run. To
+#      measure zregx wherever the Rust `regex` crate is measured:
+#
+#        find benchmarks/definitions -name '*.toml' -exec sed -i \
+#          "s|^  'rust/regex',\$|  'rust/regex',\n  'zregx',|" {} +
+#
+#   4. rebar build -e '^zregx'
+#      rebar measure -e '^(zregx|rust/regex)$' -f '^curated/' | tee results.csv
+#      rebar cmp results.csv
+#
+# The runner is bench/rebar/main.zig, built by `zig build rebar-runner`.
+# It reads one benchmark in rebar's KLV format on stdin and prints
+# `<nanoseconds>,<count>` samples, like rebar's own runners.
+
+# The meta engine: what `zregx.Regex` does (prefilters, lazy DFA, one-pass,
+# backtracker, reverse strategies, PikeVM fallback).
+[[engine]]
+  name = "zregx"
+  cwd = "../../zregx"
+  [engine.version]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["--version"]
+  [engine.run]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["meta"]
+  [[engine.dependency]]
+    bin = "zig"
+    args = ["version"]
+    regex = '^0\.(1[5-9]|[2-9][0-9])\.'
+  [[engine.build]]
+    bin = "zig"
+    args = ["build", "rebar-runner"]
+  [[engine.clean]]
+    bin = "rm"
+    args = ["-f", "./zig-out/bin/zregx-rebar"]
+
+# Only the PikeVM: the engine every other engine falls back to.
+[[engine]]
+  name = "zregx/pikevm"
+  cwd = "../../zregx"
+  [engine.version]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["--version"]
+  [engine.run]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["pikevm"]
+  [[engine.build]]
+    bin = "zig"
+    args = ["build", "rebar-runner"]
+
+# The lazy DFA without prefilters or reverse strategies. Capture groups
+# still come from the PikeVM.
+[[engine]]
+  name = "zregx/lazy"
+  cwd = "../../zregx"
+  [engine.version]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["--version"]
+  [engine.run]
+    bin = "./zig-out/bin/zregx-rebar"
+    args = ["lazy"]
+  [[engine.build]]
+    bin = "zig"
+    args = ["build", "rebar-runner"]
