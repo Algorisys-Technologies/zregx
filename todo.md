@@ -59,7 +59,7 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 - [x] `memmem` substring search (two-way + SIMD rare-byte heuristic)
 - [x] Teddy: SIMD multi-literal search for small literal sets
 - [x] Aho-Corasick (NFA + DFA forms, leftmost-first and overlapping)
-- [ ] Prefilter interface with effectiveness tracking (turn off when useless)
+- [x] Prefilter interface with effectiveness tracking (turn off when useless)
 
 ## 8. Meta engine
 - [x] Strategy selection: pure literal, prefilter + engine, reverse suffix, reverse inner, anchored
@@ -68,8 +68,8 @@ Core features only, in build order. No bugs here (see CLAUDE.md).
 
 ## 9. Multi-pattern
 - [x] `RegexSet`: which patterns match, in one scan
-- [ ] Per-pattern matches and captures (`MatchKind.all`, overlapping matches)
-- [ ] Callback match reporting with early stop (Hyperscan style)
+- [x] Per-pattern matches and captures (`MatchKind.all`, overlapping matches)
+- [x] Callback match reporting with early stop (Hyperscan style)
 
 ## 10. Full DFA, serialization and comptime
 - [ ] Dense DFA via determinization and minimization

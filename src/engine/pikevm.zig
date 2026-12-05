@@ -114,7 +114,9 @@ pub const PikeVM = struct {
                 if (any and !allmatches) break;
                 if (sc.anchored and at > input.start()) break;
             }
-            if (!any or allmatches) {
+            // An anchored search seeds only at its start; other live threads
+            // must not let a new match begin later.
+            if ((!any or allmatches) and (!sc.anchored or at == input.start())) {
                 self.epsilonClosure(cache, &.{}, &cache.curr, input, at, sc.start);
             }
             // nexts_overlapping

@@ -9,6 +9,7 @@ test {
     _ = @import("suite_onepass.zig");
     _ = @import("suite_lazy.zig");
     _ = @import("suite_meta.zig");
+    _ = @import("suite_overlapping.zig");
     _ = @import("fuzz.zig");
 }
 
@@ -73,6 +74,10 @@ const RegexAdapter = struct {
     }
     pub fn which(self: *RegexAdapter, in: h.Input, set: *h.PatternSet) error{Unsupported}!void {
         self.re.whichMatches(&self.cache, in, set);
+    }
+    pub fn overlapping(self: *RegexAdapter, gpa: h.Allocator, in: h.Input, out: *std.ArrayList(zregx.Match)) error{ Unsupported, OutOfMemory }!void {
+        var it = self.re.overlappingIter(&self.cache, in);
+        while (it.next()) |m| try out.append(gpa, m);
     }
 };
 

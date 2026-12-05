@@ -6,8 +6,14 @@
 //! scan grows with the size of all patterns together, not with N times the
 //! haystack.
 //!
-//! A set reports *which* patterns match, not where. To get match positions
-//! for the patterns that matched, compile those patterns as `Regex` values.
+//! Beyond "which", a set can also say where, without compiling each
+//! pattern on its own (what Rust users do):
+//! - `overlappingEnds` / `scan`: every match end of every pattern, in one
+//!   pass, optionally with each match's leftmost start (Hyperscan style;
+//!   `scan` reports through a callback that can stop the scan);
+//! - `findEachPattern` / `capturesPattern`: each pattern's own
+//!   leftmost-first match (and groups), found by one reverse scan for
+//!   every pattern's leftmost start plus a search anchored to the pattern.
 
 const std = @import("std");
 const core = @import("../core.zig");
@@ -62,6 +68,48 @@ pub const RegexSet = struct {
     pub fn matchesInput(self: *const RegexSet, cache: *regex.Cache, input: core.Input, set: *PatternSet) void {
         set.clear();
         self.re.whichMatches(cache, input, set);
+    }
+
+    /// Every match end of every pattern, left to right (Hyperscan's block
+    /// mode). See `Regex.overlappingEnds`.
+    pub fn overlappingEnds(self: *const RegexSet, cache: *regex.Cache, input: core.Input) regex.OverlappingEndIter {
+        return self.re.overlappingEnds(cache, input);
+    }
+
+    /// Every overlapping match span of every pattern. Quadratic in the
+    /// worst case. See `Regex.overlappingIter`.
+    pub fn overlappingIter(self: *const RegexSet, cache: *regex.Cache, input: core.Input) regex.OverlappingIter {
+        return self.re.overlappingIter(cache, input);
+    }
+
+    /// Report every match end of every pattern to `callback` until it
+    /// returns `.stop`; true if it did. See `Regex.scan`.
+    pub fn scan(self: *const RegexSet, cache: *regex.Cache, input: core.Input, start_mode: regex.StartMode, context: anytype, comptime callback: fn (@TypeOf(context), regex.ScanMatch) regex.ScanAction) bool {
+        return self.re.scan(cache, input, start_mode, context, callback);
+    }
+
+    /// For each pattern, its leftmost-first match as if it had been
+    /// compiled as a `Regex` on its own (null if it does not match), in
+    /// one reverse scan plus one anchored search per matching pattern.
+    /// `out.len` must be at least `patternLen()`.
+    pub fn findEachPattern(self: *const RegexSet, cache: *regex.Cache, input: core.Input, out: []?core.Match) void {
+        self.re.findEachPattern(cache, input, out);
+    }
+
+    /// The leftmost-first match of pattern `pid` alone, or null.
+    pub fn findPattern(self: *const RegexSet, cache: *regex.Cache, input: core.Input, pid: core.PatternID) ?core.Match {
+        return self.re.findPattern(cache, input, pid);
+    }
+
+    /// An empty `Captures` sized for every pattern of this set.
+    pub fn createCaptures(self: *const RegexSet, gpa: Allocator) Allocator.Error!regex.Captures {
+        return self.re.createCaptures(gpa);
+    }
+
+    /// The leftmost-first match of pattern `pid` alone and its groups.
+    /// Returns false (and clears `caps`) if it does not match.
+    pub fn capturesPattern(self: *const RegexSet, cache: *regex.Cache, input: core.Input, pid: core.PatternID, caps: *regex.Captures) bool {
+        return self.re.capturesPattern(cache, input, pid, caps);
     }
 };
 

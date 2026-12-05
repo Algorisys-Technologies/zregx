@@ -175,9 +175,100 @@ pub const Prefilter = struct {
     }
 };
 
+/// Tracks whether a prefilter pays for itself during one search, and turns
+/// it off ("inert") when it does not.
+///
+/// A prefilter call has a fixed cost. When candidates are close together
+/// (a common literal such as `e` in English text) the engine spends more
+/// time entering and leaving the prefilter than it would spend scanning
+/// those bytes itself. The state counts calls and the bytes they skipped;
+/// after `min_skips` calls, if the average skip is below
+/// `min_avg_skip_bytes`, the prefilter is not used again for the rest of
+/// the search. Port of the `PrefilterState` heuristic of the `memchr`
+/// crate's `memmem` (and of older `aho-corasick` releases), MIT/Unlicense.
+///
+/// The state is mutable, so it lives in an engine's cache, never in the
+/// compiled regex. A "search" is everything done on one haystack with
+/// non-decreasing start positions, so an iterator over matches counts as
+/// one search (as in `memchr`): `begin` resets the state when the haystack
+/// changes or the start moves back.
+pub const PrefilterState = struct {
+    /// Prefilter calls so far in this search.
+    skips: u32 = 0,
+    /// Bytes those calls let the engine skip (saturating).
+    skipped: u32 = 0,
+    /// The prefilter was judged useless; do not call it again.
+    inert: bool = false,
+    hay_ptr: usize = 0,
+    hay_len: usize = 0,
+    last_start: usize = 0,
+
+    /// Calls before the heuristic judges anything (memchr uses 50).
+    pub const min_skips: u32 = 50;
+    /// The average skip a prefilter must keep up (memchr uses 8).
+    pub const min_avg_skip_bytes: u32 = 8;
+
+    /// Called at the start of every engine search that may use the
+    /// prefilter. Resets unless this continues the previous search. A
+    /// repeat at the same start (`search` then `isMatch` on one input)
+    /// continues it too: only a start that moves back begins a new scan.
+    pub fn begin(self: *PrefilterState, haystack: []const u8, start: usize) void {
+        const same = @intFromPtr(haystack.ptr) == self.hay_ptr and haystack.len == self.hay_len and start >= self.last_start;
+        if (!same) self.* = .{ .hay_ptr = @intFromPtr(haystack.ptr), .hay_len = haystack.len };
+        self.last_start = start;
+    }
+
+    /// Record one prefilter call that let the engine skip `bytes` bytes.
+    pub fn update(self: *PrefilterState, bytes: usize) void {
+        self.skips +|= 1;
+        self.skipped +|= std.math.cast(u32, bytes) orelse std.math.maxInt(u32);
+    }
+
+    /// Whether the prefilter should still be called. Becomes false for good
+    /// (until the next search) once the average skip is too small.
+    pub fn isEffective(self: *PrefilterState) bool {
+        if (self.inert) return false;
+        if (self.skips < min_skips) return true;
+        if (self.skipped >= min_avg_skip_bytes *| self.skips) return true;
+        self.inert = true;
+        return false;
+    }
+};
+
 // ---------------------------------------------------------------- tests
 
 const testing = std.testing;
+
+test "prefilter state turns inert when skips are short" {
+    const hay_arr: [64]u8 = @splat('x');
+    const hay: []const u8 = &hay_arr;
+    var st: PrefilterState = .{};
+    st.begin(hay, 1);
+    // Long skips: stays effective.
+    for (0..200) |_| {
+        try testing.expect(st.isEffective());
+        st.update(100);
+    }
+    try testing.expect(st.isEffective());
+    // A start that moves back resets it; short skips make it inert after
+    // min_skips.
+    st.begin(hay, 0);
+    var calls: usize = 0;
+    while (st.isEffective()) : (calls += 1) st.update(1);
+    try testing.expectEqual(@as(usize, PrefilterState.min_skips), calls);
+    // Continuing the same search (start moves forward) keeps it inert...
+    st.begin(hay, 10);
+    try testing.expect(!st.isEffective());
+    // ...and so does a repeat at the same start...
+    st.begin(hay, 10);
+    try testing.expect(!st.isEffective());
+    // ...while a new haystack or a start that moves back resets it.
+    st.begin(hay, 5);
+    try testing.expect(st.isEffective());
+    st.inert = true;
+    st.begin(hay[1..], 20);
+    try testing.expect(st.isEffective());
+}
 
 test {
     _ = memchr;

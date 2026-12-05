@@ -18,6 +18,9 @@
 //!     pub fn search(self: *E, input: Input, slots: []?usize) error{Unsupported}!?PatternID;
 //!     /// Optional: which patterns match anywhere (overlapping semantics).
 //!     pub fn which(self: *E, input: Input, set: *PatternSet) error{Unsupported}!void;
+//!     /// Optional: every overlapping match span, in the order of Rust's
+//!     /// `try_search_overlapping` test helper (overlapping tests only).
+//!     pub fn overlapping(self: *E, gpa: Allocator, input: Input, out: *std.ArrayList(zregx.Match)) error{ Unsupported, OutOfMemory }!void;
 //!
 //! and call `runSuite(E)` from a test.
 
@@ -195,6 +198,30 @@ fn runOne(comptime E: type, gpa: Allocator, t: *const Test, hay: []const u8, sta
                 }
                 if (ok) stats.pass += 1 else report(stats, t, "which", "pattern sets differ (got {d} patterns)", .{set.count});
             } else |_| stats.skip += 1;
+        } else stats.skip += 1;
+        // find: every overlapping span, in order (end left to right, then
+        // start right to left), as Rust's hybrid DFA tests check it.
+        if (@hasDecl(E, "overlapping")) {
+            var got: std.ArrayList(zregx.Match) = .empty;
+            defer got.deinit(gpa);
+            if (engine.overlapping(gpa, in, &got)) {
+                var ok = got.items.len == t.matches.len;
+                if (ok) for (got.items, t.matches) |g, w| {
+                    const ws = w.spans[0].?;
+                    if (g.pattern != w.id or g.span.start != ws[0] or g.span.end != ws[1]) ok = false;
+                };
+                if (ok) stats.pass += 1 else {
+                    var buf: [512]u8 = undefined;
+                    var w: std.Io.Writer = .fixed(&buf);
+                    for (got.items) |g| w.print("{d}:[{d},{d}] ", .{ g.pattern, g.span.start, g.span.end }) catch break;
+                    w.writeAll("| want ") catch {};
+                    for (t.matches) |m| w.print("{d}:[{d},{d}] ", .{ m.id, m.spans[0].?[0], m.spans[0].?[1] }) catch break;
+                    report(stats, t, "overlapping", "got {s}", .{w.buffered()});
+                }
+            } else |e| switch (e) {
+                error.Unsupported => stats.skip += 1,
+                error.OutOfMemory => return error.OutOfMemory,
+            }
         } else stats.skip += 1;
         stats.skip += 1; // no overlapping captures
         return;

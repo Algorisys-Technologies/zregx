@@ -56,8 +56,10 @@ const onepass_mod = @import("../engine/onepass.zig");
 const lazy_mod = @import("../engine/lazy.zig");
 const literal = @import("../literal/literal.zig");
 const Prefilter = @import("../prefilter/prefilter.zig").Prefilter;
+const PrefilterState = @import("../prefilter/prefilter.zig").PrefilterState;
 const reverse_suffix = @import("reverse_suffix.zig");
 const reverse_inner = @import("reverse_inner.zig");
+const overlapping = @import("overlapping.zig");
 
 const Allocator = std.mem.Allocator;
 const NFA = nfa_mod.NFA;
@@ -95,10 +97,62 @@ pub const Config = struct {
 
 pub const BuildError = nfa_mod.Error;
 
+/// One match reported by `Meta.scan`.
+pub const ScanMatch = struct {
+    pattern: PatternID,
+    /// The leftmost start of a match ending at `end`, when asked for.
+    start: ?usize,
+    end: usize,
+};
+
+/// What a `scan` callback wants next.
+pub const ScanAction = enum { @"continue", stop };
+
+/// Whether `scan` reports match starts. Finding a start costs a reverse
+/// scan per match, so it is off unless asked for.
+pub const StartMode = enum { none, leftmost };
+
+/// Where an overlapping search is between calls of `searchOverlapping`.
+/// Start each search with `.{}`; keep the same input and cache.
+pub const OverlappingState = struct {
+    started: bool = false,
+    done: bool = false,
+    /// The NFA simulation answers (no lazy DFA, or it failed).
+    use_sim: bool = false,
+    dfa: lazy_mod.OverlappingState = .{},
+    sim: overlapping.SimState = .{},
+    /// The last end reported and how many matches ended there.
+    reported_end: ?usize = null,
+    reported_count: usize = 0,
+    /// When the simulation takes over mid-search it re-runs from the
+    /// start: it skips ends below `resume_end` and the first
+    /// `resume_skip` matches at `resume_end` (already reported).
+    resume_end: usize = 0,
+    resume_skip: usize = 0,
+    /// The start of the last match when the simulation found it for
+    /// free (`MatchKind.all` only).
+    last_start: ?usize = null,
+    /// Bytes the reverse searches for match starts have covered.
+    rev_scanned: usize = 0,
+};
+
+/// Where a `searchOverlappingSpan` iteration is between calls.
+pub const OverlappingSpanState = struct {
+    ends: OverlappingState = .{},
+    /// The match end whose starts are being reported.
+    end: ?HalfMatch = null,
+    rev: lazy_mod.OverlappingState = .{},
+    /// The reverse DFA failed: starts come from `matchesExactly`.
+    brute: bool = false,
+    starts_done: bool = false,
+    last_start: ?usize = null,
+};
+
 /// Which engine answered a search. For tests and diagnostics. The
 /// `reverse_*` kinds mean that strategy's lazy DFA scans found the match
-/// bounds (or proved there is none) without another engine.
-pub const EngineKind = enum { pikevm, backtrack, onepass, lazy, literal, reverse_anchored, reverse_suffix, reverse_inner };
+/// bounds (or proved there is none) without another engine. `nfa_sim` is
+/// the NFA simulation behind overlapping searches (`overlapping.zig`).
+pub const EngineKind = enum { pikevm, backtrack, onepass, lazy, literal, reverse_anchored, reverse_suffix, reverse_inner, nfa_sim };
 
 /// The search strategy a `Meta` chose when it was built.
 pub const StrategyKind = enum { core, reverse_anchored, reverse_suffix, reverse_inner };
@@ -121,8 +175,10 @@ const ReverseInner = struct {
 };
 
 /// A fast path gave up: `quadratic` means "run the core search", `fail`
-/// (a lazy DFA quit or gave up) means "run the NFA engines".
-const Retry = error{ Quadratic, Fail };
+/// (a lazy DFA quit or gave up) means "run the NFA engines". `ineffective`
+/// means the strategy's literal occurs so often that its prefilter is not
+/// worth calling (see `PrefilterState`): run the core search.
+const Retry = error{ Quadratic, Fail, Ineffective };
 
 fn retryFrom(e: lazy_mod.LimitedError) Retry {
     return switch (e) {
@@ -402,6 +458,8 @@ pub const Meta = struct {
         if (self.lazy) |*lz| c.lazy = try lz.createCache(gpa);
         if (self.strategy == .reverse_inner) c.revinner = try self.strategy.reverse_inner.dfa.createCache(gpa);
         c.slots = try gpa.alloc(Slot, self.nfa.group_info.implicitSlotLen());
+        c.sim = try overlapping.SimCache.init(gpa, &self.nfa);
+        c.pattern_starts = try gpa.alloc(?usize, self.nfa.patternLen());
         return c;
     }
 
@@ -508,6 +566,19 @@ pub const Meta = struct {
         }
         // Every strategy uses the core here, as in Rust.
         cache.last_strategy = .core;
+        if (self.lazy) |*lz| {
+            const was_empty = set.isEmpty();
+            if (lz.fwd.whichOverlappingMatches(&cache.lazy.?.fwd, input, set, self.prefilterPtr())) |_| {
+                cache.last_engine = .lazy;
+                return;
+            } else |_| {
+                // With `MatchKind.all` the DFA's partial set holds true
+                // matches only and the PikeVM adds the rest. A
+                // leftmost-first PikeVM stops starting threads once the set
+                // is non-empty, so it must see the set as it came in.
+                if (self.config.match_kind != .all and was_empty) set.clear();
+            }
+        }
         cache.last_engine = .pikevm;
         self.pikevm.whichOverlappingMatches(&cache.pikevm, input, set);
     }
@@ -603,8 +674,12 @@ pub const Meta = struct {
         var span = input.span;
         // Bytes below the previous candidate's end were scanned already.
         var min_start: usize = 0;
+        const ps = &cache.suffix_pre;
+        ps.begin(input.haystack, input.start());
         while (true) {
+            if (!ps.isEffective()) return error.Ineffective;
             const lit = pre.find(input.haystack, span) orelse break;
+            ps.update(lit.start - span.start);
             const revin = input.withAnchored(.yes).withSpan(.{ .start = input.start(), .end = lit.end });
             if (rev.searchRevLimited(rcache, revin, min_start) catch |e| return retryFrom(e)) |hm| return hm;
             if (span.start >= span.end) break;
@@ -636,10 +711,7 @@ pub const Meta = struct {
     }
 
     fn reverseSuffixIsMatch(self: *const Meta, cache: *Cache, input: Input, pre: *const Prefilter) bool {
-        const start = self.reverseSuffixStart(cache, input, pre) catch |e| {
-            if (e == error.Quadratic) cache.quadratic_retries += 1;
-            return self.isMatchNofail(cache, input);
-        };
+        const start = self.reverseSuffixStart(cache, input, pre) catch |e| return self.retryIsMatch(cache, input, e);
         self.answered(cache, .reverse_suffix);
         return start != null;
     }
@@ -666,8 +738,12 @@ pub const Meta = struct {
         // stop: either means re-scanning.
         var min_match_start: usize = 0;
         var min_pre_start: usize = 0;
+        const ps = &cache.inner_pre;
+        ps.begin(input.haystack, input.start());
         while (true) {
+            if (!ps.isEffective()) return error.Ineffective;
             const lit = ri.preinner.find(input.haystack, span) orelse break;
+            ps.update(lit.start - span.start);
             if (lit.start < min_pre_start) return error.Quadratic;
             const revin = input.withAnchored(.yes).withSpan(.{ .start = input.start(), .end = lit.start });
             const found = ri.dfa.searchRevLimited(rcache, revin, min_match_start) catch |e| return retryFrom(e);
@@ -695,10 +771,7 @@ pub const Meta = struct {
     }
 
     fn reverseInnerIsMatch(self: *const Meta, cache: *Cache, input: Input, ri: *const ReverseInner) bool {
-        const m = self.reverseInnerFull(cache, input, ri) catch |e| {
-            if (e == error.Quadratic) cache.quadratic_retries += 1;
-            return self.isMatchNofail(cache, input);
-        };
+        const m = self.reverseInnerFull(cache, input, ri) catch |e| return self.retryIsMatch(cache, input, e);
         self.answered(cache, .reverse_inner);
         return m != null;
     }
@@ -708,6 +781,283 @@ pub const Meta = struct {
         self.answered(cache, .reverse_inner);
         const found = m orelse return null;
         return self.capturesIn(cache, input, found.span, found.pattern, slots);
+    }
+
+    // ---- overlapping searches ----------------------------------------------
+
+
+    /// The next match end of an overlapping search: every end of every
+    /// pattern, left to right (Hyperscan's block mode with
+    /// `MatchKind.all`; Rust's overlapping semantics with
+    /// `leftmost_first`). Null when there are no more. Several patterns
+    /// ending at one position come in NFA priority order.
+    pub fn searchOverlapping(self: *const Meta, cache: *Cache, input: Input, state: *OverlappingState) ?HalfMatch {
+        const hm = self.overlappingNext(cache, input, state) orelse return null;
+        if (state.reported_end == hm.offset) {
+            state.reported_count += 1;
+        } else {
+            state.reported_end = hm.offset;
+            state.reported_count = 1;
+        }
+        return hm;
+    }
+
+    fn overlappingNext(self: *const Meta, cache: *Cache, input: Input, state: *OverlappingState) ?HalfMatch {
+        if (state.done) return null;
+        cache.last_strategy = .core;
+        if (!state.started) {
+            state.started = true;
+            state.use_sim = self.lazy == null;
+        }
+        if (!state.use_sim) {
+            const lz = &self.lazy.?;
+            if (lz.fwd.searchOverlappingFwd(&cache.lazy.?.fwd, input, &state.dfa, self.prefilterPtr())) |_| {
+                cache.last_engine = .lazy;
+                state.last_start = null;
+                if (state.dfa.mat) |hm| return hm;
+                state.done = true;
+                return null;
+            } else |_| switchToSim(state);
+        }
+        cache.last_engine = .nfa_sim;
+        while (overlapping.next(&self.nfa, self.config.match_kind, &cache.sim.?, input, &state.sim)) |hit| {
+            if (hit.end < state.resume_end) continue;
+            if (hit.end == state.resume_end and state.resume_skip > 0) {
+                state.resume_skip -= 1;
+                continue;
+            }
+            state.last_start = if (self.config.match_kind == .all) hit.start else null;
+            return .{ .pattern = hit.pattern, .offset = hit.end };
+        }
+        state.done = true;
+        return null;
+    }
+
+    /// Hand the rest of the search to the NFA simulation. It restarts from
+    /// the beginning (its thread sets can't be rebuilt from a DFA state)
+    /// and skips what was reported.
+    fn switchToSim(state: *OverlappingState) void {
+        state.use_sim = true;
+        state.sim = .{};
+        state.resume_end = state.reported_end orelse 0;
+        state.resume_skip = state.reported_count;
+    }
+
+    /// Reverse scans for starts may cover this many bytes before a
+    /// `MatchKind.all` scan switches to the NFA simulation, which finds
+    /// leftmost starts in linear time. Each reverse scan can cover the whole
+    /// haystack, so without a budget the scan is quadratic.
+    fn revBudget(input: Input) usize {
+        return 8 * input.span.len() + (1 << 16);
+    }
+
+    /// The leftmost start of a match of `hm.pattern` that ends at
+    /// `hm.offset` (Hyperscan's `HS_FLAG_SOM_LEFTMOST`): the smallest `s`
+    /// in the search span such that `[s, hm.offset)` matches the pattern.
+    /// `hm` must come from `searchOverlapping` with `state`.
+    pub fn overlappingStart(self: *const Meta, cache: *Cache, input: Input, hm: HalfMatch, state: *OverlappingState) usize {
+        if (state.last_start) |s| return s;
+        if (self.lazy) |*lz| {
+            const rin = input.withSpan(.{ .start = input.start(), .end = hm.offset }).withAnchored(.{ .pattern = hm.pattern }).withEarliest(false);
+            if (lz.rev.searchRev(&cache.lazy.?.rev, rin)) |found| {
+                if (found) |f| {
+                    state.rev_scanned += hm.offset - f.offset + 1;
+                    if (self.config.match_kind == .all and !state.use_sim and state.rev_scanned > revBudget(input)) switchToSim(state);
+                    return f.offset;
+                }
+            } else |_| {}
+        }
+        // Slow but always right: the first start whose anchored search
+        // reaches this end.
+        var s = input.start();
+        while (s < hm.offset) : (s += 1) {
+            if (self.matchesExactly(cache, input, hm.pattern, s, hm.offset)) return s;
+        }
+        return hm.offset;
+    }
+
+    /// Whether pattern `pid` matches exactly `[s, e)` (looking around it in
+    /// the haystack). A `MatchKind.all` PikeVM reports the last end it
+    /// sees, which is `e` exactly when some match ends there.
+    fn matchesExactly(self: *const Meta, cache: *Cache, input: Input, pid: PatternID, s: usize, e: usize) bool {
+        const vm: pikevm_mod.PikeVM = .{ .nfa = &self.nfa, .match_kind = .all };
+        const slots = cache.slots;
+        @memset(slots, null);
+        const in = input.withSpan(.{ .start = s, .end = e }).withAnchored(.{ .pattern = pid }).withEarliest(false);
+        const got = vm.searchSlots(&cache.pikevm, in, slots) orelse return false;
+        return got == pid and slots[2 * @as(usize, pid) + 1] == e;
+    }
+
+
+    /// The next span of an overlapping search: for each match end (as
+    /// `searchOverlapping`), every start, right to left. This is what
+    /// Rust's test suite checks for overlapping searches. It is quadratic
+    /// in the worst case (`.*` matches every substring); prefer
+    /// `searchOverlapping` and `overlappingStart` when one start will do.
+    pub fn searchOverlappingSpan(self: *const Meta, cache: *Cache, input: Input, state: *OverlappingSpanState) ?Match {
+        while (true) {
+            if (state.end) |e| {
+                if (self.nextStart(cache, input, e, state)) |s| {
+                    return .{ .pattern = e.pattern, .span = .{ .start = s, .end = e.offset } };
+                }
+            }
+            state.end = self.searchOverlapping(cache, input, &state.ends) orelse return null;
+            state.rev = .{};
+            state.brute = self.lazy == null;
+            state.starts_done = false;
+            state.last_start = null;
+        }
+    }
+
+    fn nextStart(self: *const Meta, cache: *Cache, input: Input, e: HalfMatch, state: *OverlappingSpanState) ?usize {
+        if (state.starts_done) return null;
+        const rin = input.withSpan(.{ .start = input.start(), .end = e.offset }).withAnchored(.{ .pattern = e.pattern }).withEarliest(false);
+        if (!state.brute) {
+            if (self.lazy.?.rev.searchOverlappingRev(&cache.lazy.?.rev, rin, &state.rev)) |_| {
+                const hm = state.rev.mat orelse {
+                    state.starts_done = true;
+                    return null;
+                };
+                state.last_start = hm.offset;
+                return hm.offset;
+            } else |_| state.brute = true;
+        }
+        var s: usize = if (state.last_start) |l| blk: {
+            if (l == rin.start()) {
+                state.starts_done = true;
+                return null;
+            }
+            break :blk l - 1;
+        } else e.offset;
+        while (true) : (s -= 1) {
+            if (self.matchesExactly(cache, input, e.pattern, s, e.offset)) {
+                // The reverse DFA's rule for anchored searches (see
+                // `LazyDFA.searchOverlappingRev`): a start inside a
+                // codepoint ends the iteration.
+                if (self.nfa.has_empty and self.nfa.utf8 and !input.isCharBoundary(s)) break;
+                state.last_start = s;
+                return s;
+            }
+            if (s == rin.start()) break;
+        }
+        state.starts_done = true;
+        return null;
+    }
+
+    /// Report every match end in `input` to `callback`, Hyperscan style,
+    /// until it returns `.stop`. Returns true if the callback stopped the
+    /// scan. With `start_mode == .leftmost` each match also gets its
+    /// leftmost start (`overlappingStart`).
+    pub fn scan(self: *const Meta, cache: *Cache, input: Input, start_mode: StartMode, context: anytype, comptime callback: fn (@TypeOf(context), ScanMatch) ScanAction) bool {
+        var state: OverlappingState = .{};
+        while (self.searchOverlapping(cache, input, &state)) |hm| {
+            const start: ?usize = switch (start_mode) {
+                .none => null,
+                .leftmost => self.overlappingStart(cache, input, hm, &state),
+            };
+            if (callback(context, .{ .pattern = hm.pattern, .start = start, .end = hm.offset }) == .stop) return true;
+        }
+        return false;
+    }
+
+    // ---- per-pattern searches ---------------------------------------------
+
+    /// For every pattern, its leftmost-first match, as if the pattern had
+    /// been compiled on its own: `out[pid]`, or null if it does not match.
+    /// `out.len` must be at least the pattern count. One reverse scan finds
+    /// every pattern's leftmost start; then one anchored search per
+    /// matching pattern finds its end. Works with either `MatchKind`.
+    pub fn searchEachPattern(self: *const Meta, cache: *Cache, input: Input, out: []?Match) void {
+        const starts = self.patternStarts(cache, input);
+        for (starts, 0..) |start, i| {
+            out[i] = null;
+            const s = start orelse continue;
+            const pid: PatternID = @intCast(i);
+            const slots = cache.slots;
+            if (!self.leftmostFirstFrom(cache, input, pid, s, slots)) continue;
+            out[i] = .{ .pattern = pid, .span = .{ .start = slots[2 * i].?, .end = slots[2 * i + 1].? } };
+        }
+    }
+
+    /// Fill `slots` (implicit-first layout) with the leftmost-first match
+    /// of pattern `pid` alone and its groups. False (every slot null) if
+    /// it does not match.
+    pub fn searchPatternSlots(self: *const Meta, cache: *Cache, input: Input, pid: PatternID, slots: []Slot) bool {
+        @memset(slots, null);
+        if (pid >= self.nfa.patternLen()) return false;
+        const s = self.patternStarts(cache, input)[pid] orelse return false;
+        return self.leftmostFirstFrom(cache, input, pid, s, slots);
+    }
+
+    /// The leftmost-first match of pattern `pid` alone, or null.
+    pub fn searchPattern(self: *const Meta, cache: *Cache, input: Input, pid: PatternID) ?Match {
+        const slots = cache.slots;
+        if (!self.searchPatternSlots(cache, input, pid, slots)) return null;
+        const i = 2 * @as(usize, pid);
+        return .{ .pattern = pid, .span = .{ .start = slots[i].?, .end = slots[i + 1].? } };
+    }
+
+    /// The leftmost start of any match of each pattern, in
+    /// `cache.pattern_starts`. A reverse DFA scan of the whole span with
+    /// `MatchKind.all` reports every start of every pattern, right to left;
+    /// the last one seen for a pattern is its leftmost. The NFA simulation
+    /// (which tracks starts) is the fallback.
+    fn patternStarts(self: *const Meta, cache: *Cache, input: Input) []?usize {
+        const starts = cache.pattern_starts;
+        @memset(starts, null);
+        if (input.isDone()) return starts;
+        switch (input.anchored) {
+            .yes => {
+                @memset(starts, input.start());
+                return starts;
+            },
+            .pattern => |pid| {
+                if (pid < starts.len) starts[pid] = input.start();
+                return starts;
+            },
+            .no => {},
+        }
+        const in = input.withEarliest(false);
+        if (self.lazy) |*lz| dfa: {
+            var st: lazy_mod.OverlappingState = .{};
+            while (true) {
+                lz.rev.searchOverlappingRev(&cache.lazy.?.rev, in, &st) catch {
+                    @memset(starts, null);
+                    break :dfa;
+                };
+                const hm = st.mat orelse return starts;
+                starts[hm.pattern] = hm.offset;
+            }
+        }
+        var st: overlapping.SimState = .{};
+        while (overlapping.next(&self.nfa, .all, &cache.sim.?, in, &st)) |hit| {
+            if (starts[hit.pattern] == null or hit.start < starts[hit.pattern].?) starts[hit.pattern] = hit.start;
+        }
+        return starts;
+    }
+
+    /// The leftmost-first match of pattern `pid` starting at `s0` or, if
+    /// none starts there, at the next position that has one.
+    fn leftmostFirstFrom(self: *const Meta, cache: *Cache, input: Input, pid: PatternID, s0: usize, slots: []Slot) bool {
+        var s = s0;
+        while (true) {
+            const in = input.withSpan(.{ .start = s, .end = input.end() }).withAnchored(.{ .pattern = pid }).withEarliest(false);
+            @memset(slots, null);
+            const got = if (self.config.match_kind == .leftmost_first)
+                self.searchSlotsNofail(cache, in, slots)
+            else blk: {
+                // The engines of a `MatchKind.all` regex report the longest
+                // match; a leftmost-first PikeVM over the same NFA does not.
+                const vm: pikevm_mod.PikeVM = .{ .nfa = &self.nfa, .match_kind = .leftmost_first };
+                cache.last_engine = .pikevm;
+                break :blk vm.searchSlots(&cache.pikevm, in, slots);
+            };
+            if (got != null) return true;
+            // `s0` comes from a scan that found a match starting there, so
+            // this loop is a safety net, not the normal path.
+            if (input.anchored.isAnchored() or s >= input.end()) return false;
+            s += 1;
+        }
     }
 
     // ---- fallbacks -------------------------------------------------------
@@ -730,6 +1080,10 @@ pub const Meta = struct {
                 cache.quadratic_retries += 1;
                 return self.coreSearch(cache, input);
             },
+            error.Ineffective => {
+                cache.prefilter_retries += 1;
+                return self.coreSearch(cache, input);
+            },
             error.Fail => self.searchNofail(cache, input),
         };
     }
@@ -740,7 +1094,25 @@ pub const Meta = struct {
                 cache.quadratic_retries += 1;
                 return self.coreSearchSlots(cache, input, slots);
             },
+            error.Ineffective => {
+                cache.prefilter_retries += 1;
+                return self.coreSearchSlots(cache, input, slots);
+            },
             error.Fail => self.searchSlotsNofail(cache, input, slots),
+        };
+    }
+
+    fn retryIsMatch(self: *const Meta, cache: *Cache, input: Input, e: Retry) bool {
+        return switch (e) {
+            error.Quadratic => {
+                cache.quadratic_retries += 1;
+                return self.isMatchNofail(cache, input);
+            },
+            error.Ineffective => {
+                cache.prefilter_retries += 1;
+                return self.coreIsMatch(cache, input);
+            },
+            error.Fail => self.isMatchNofail(cache, input),
         };
     }
 
@@ -791,6 +1163,17 @@ pub const Cache = struct {
     /// How often a reverse strategy stopped to avoid quadratic re-scanning
     /// and ran the core search instead. Cumulative.
     quadratic_retries: usize = 0,
+    /// How often a reverse strategy found its literal prefilter useless
+    /// (candidates too dense) and ran the core search instead. Cumulative.
+    prefilter_retries: usize = 0,
+    /// Effectiveness of the reverse suffix / reverse inner literal searches
+    /// in the current search. Per search, so here and not in `Meta`.
+    suffix_pre: PrefilterState = .{},
+    inner_pre: PrefilterState = .{},
+    /// NFA simulation for overlapping searches (`overlapping.zig`).
+    sim: ?overlapping.SimCache = null,
+    /// Leftmost start of each pattern (`searchEachPattern`).
+    pattern_starts: []?usize = &.{},
 
     pub fn deinit(self: *Cache) void {
         self.pikevm.deinit();
@@ -798,7 +1181,16 @@ pub const Cache = struct {
         if (self.onepass) |*c| c.deinit();
         if (self.lazy) |*c| c.deinit();
         if (self.revinner) |*c| c.deinit();
+        if (self.sim) |*c| c.deinit(self.gpa);
         self.gpa.free(self.slots);
+        self.gpa.free(self.pattern_starts);
+    }
+
+    /// Whether the prefix prefilter of the core lazy DFA is still in use
+    /// in the current search (false once judged useless).
+    pub fn prefixPrefilterActive(self: *Cache) bool {
+        const l = if (self.lazy) |*l| l else return false;
+        return !l.fwd.pre_state.inert;
     }
 };
 

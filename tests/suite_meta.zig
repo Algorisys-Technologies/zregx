@@ -75,7 +75,15 @@ fn MetaAdapter(comptime label: []const u8, comptime config: meta.Config) type {
             return self.m.searchSlots(&self.cache, in, slots);
         }
         pub fn which(self: *Self, in: h.Input, set: *h.PatternSet) error{Unsupported}!void {
+            defer engine_counts[@backingInt(self.cache.last_engine)] += 1;
             self.m.whichOverlappingMatches(&self.cache, in, set);
+        }
+        pub fn overlapping(self: *Self, gpa: h.Allocator, in: h.Input, out: *std.ArrayList(zregx.Match)) error{ Unsupported, OutOfMemory }!void {
+            var st: meta.OverlappingSpanState = .{};
+            while (self.m.searchOverlappingSpan(&self.cache, in, &st)) |m| {
+                engine_counts[@backingInt(self.cache.last_engine)] += 1;
+                try out.append(gpa, m);
+            }
         }
     };
 }

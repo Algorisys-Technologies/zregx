@@ -16,6 +16,10 @@ pub const Input = core.Input;
 pub const MatchKind = core.MatchKind;
 pub const PatternID = core.PatternID;
 pub const Diagnostic = syntax.Diagnostic;
+pub const HalfMatch = core.HalfMatch;
+pub const ScanMatch = meta_mod.ScanMatch;
+pub const ScanAction = meta_mod.ScanAction;
+pub const StartMode = meta_mod.StartMode;
 
 pub const Options = struct {
     /// `i`: case-insensitive matching (Unicode simple case folding).
@@ -170,6 +174,61 @@ pub const Regex = struct {
     /// finds every pattern; with leftmost-first it stops at the first.
     pub fn whichMatches(self: *const Regex, cache: *Cache, input: Input, set: *core.PatternSet) void {
         self.meta.whichOverlappingMatches(&cache.meta, input, set);
+    }
+
+    // ---- overlapping and per-pattern searches -----------------------------
+
+    /// Iterate over every match end in `input`, Hyperscan style: each end
+    /// of each pattern, left to right, several patterns at one end in
+    /// pattern priority order. Ends only, so the scan is one linear pass;
+    /// `OverlappingEndIter.start` finds a start when one is needed.
+    ///
+    /// With `MatchKind.all` (as `RegexSet` uses) every end of every match
+    /// is reported. With `leftmost_first`, a match cuts the alternatives
+    /// it is preferred over, as in Rust: `a+` on `aaa` still reports every
+    /// end, but `(abc)+` stops looking for new matches after its first.
+    pub fn overlappingEnds(self: *const Regex, cache: *Cache, input: Input) OverlappingEndIter {
+        return .{ .re = self, .cache = cache, .input = input };
+    }
+
+    /// Iterate over every overlapping match span: for each end (as in
+    /// `overlappingEnds`) every start, right to left. `.*` on `zz` gives
+    /// [0,0] [1,1] [0,1] [2,2] [1,2] [0,2]. This is the overlapping search
+    /// of Rust's test suite; it is quadratic in the worst case, since
+    /// every substring can be a match.
+    pub fn overlappingIter(self: *const Regex, cache: *Cache, input: Input) OverlappingIter {
+        return .{ .re = self, .cache = cache, .input = input };
+    }
+
+    /// Report every match end in `input` to `callback(context, match)`
+    /// until it returns `.stop`, like a Hyperscan block-mode scan. With
+    /// `start_mode = .leftmost` each match also carries its leftmost start
+    /// (Hyperscan's `HS_FLAG_SOM_LEFTMOST`). Returns true if the callback
+    /// stopped the scan. Matches come in `overlappingEnds` order.
+    pub fn scan(self: *const Regex, cache: *Cache, input: Input, start_mode: StartMode, context: anytype, comptime callback: fn (@TypeOf(context), ScanMatch) ScanAction) bool {
+        return self.meta.scan(&cache.meta, input, start_mode, context, callback);
+    }
+
+    /// For each pattern, its leftmost-first match as if it had been
+    /// compiled alone: `out[pid]`, null if it does not match. `out.len`
+    /// must be at least `patternLen()`. One reverse scan finds every
+    /// pattern's leftmost start, so this beats one search per pattern.
+    pub fn findEachPattern(self: *const Regex, cache: *Cache, input: Input, out: []?Match) void {
+        std.debug.assert(out.len >= self.patternLen());
+        self.meta.searchEachPattern(&cache.meta, input, out[0..self.patternLen()]);
+    }
+
+    /// The leftmost-first match of pattern `pid` alone, or null.
+    pub fn findPattern(self: *const Regex, cache: *Cache, input: Input, pid: PatternID) ?Match {
+        return self.meta.searchPattern(&cache.meta, input, pid);
+    }
+
+    /// Fill `caps` with the leftmost-first match of pattern `pid` alone
+    /// and its groups. Returns false (and clears `caps`) if it does not
+    /// match.
+    pub fn capturesPattern(self: *const Regex, cache: *Cache, input: Input, pid: PatternID, caps: *Captures) bool {
+        caps.pattern = if (self.meta.searchPatternSlots(&cache.meta, input, pid, caps.slots)) pid else null;
+        return caps.pattern != null;
     }
 
     /// Iterate over successive non-overlapping matches.
@@ -367,6 +426,40 @@ pub const CapturesIter = struct {
         self.input.span.start = m.end;
         self.last_match_end = m.end;
         return true;
+    }
+};
+
+/// See `Regex.overlappingEnds`. Do not use the cache for other searches
+/// while iterating.
+pub const OverlappingEndIter = struct {
+    re: *const Regex,
+    cache: *Cache,
+    input: Input,
+    state: meta_mod.OverlappingState = .{},
+
+    pub fn next(self: *OverlappingEndIter) ?HalfMatch {
+        return self.re.meta.searchOverlapping(&self.cache.meta, self.input, &self.state);
+    }
+
+    /// The leftmost start of a match of `hm.pattern` ending at
+    /// `hm.offset`; `hm` must be the last value `next` returned. Costs a
+    /// reverse scan, except with `MatchKind.all` when the NFA fallback
+    /// already knows it.
+    pub fn start(self: *OverlappingEndIter, hm: HalfMatch) usize {
+        return self.re.meta.overlappingStart(&self.cache.meta, self.input, hm, &self.state);
+    }
+};
+
+/// See `Regex.overlappingIter`. Do not use the cache for other searches
+/// while iterating.
+pub const OverlappingIter = struct {
+    re: *const Regex,
+    cache: *Cache,
+    input: Input,
+    state: meta_mod.OverlappingSpanState = .{},
+
+    pub fn next(self: *OverlappingIter) ?Match {
+        return self.re.meta.searchOverlappingSpan(&self.cache.meta, self.input, &self.state);
     }
 };
 

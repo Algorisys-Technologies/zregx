@@ -29,6 +29,12 @@ pub const MatchKind = regex.MatchKind;
 pub const PatternID = regex.PatternID;
 pub const PatternSet = core.PatternSet;
 pub const escape = regex.escape;
+pub const HalfMatch = regex.HalfMatch;
+pub const ScanMatch = regex.ScanMatch;
+pub const ScanAction = regex.ScanAction;
+pub const StartMode = regex.StartMode;
+pub const OverlappingEndIter = regex.OverlappingEndIter;
+pub const OverlappingIter = regex.OverlappingIter;
 
 /// Match many patterns in one scan and report which ones match.
 pub const RegexSet = @import("set/set.zig").RegexSet;

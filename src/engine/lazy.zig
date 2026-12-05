@@ -31,6 +31,7 @@ const hir = @import("../syntax/hir.zig");
 const SparseSet = @import("../util/sparse_set.zig").SparseSet;
 const utf8 = @import("../util/utf8.zig");
 const Prefilter = @import("../prefilter/prefilter.zig").Prefilter;
+const PrefilterState = @import("../prefilter/prefilter.zig").PrefilterState;
 
 const Allocator = std.mem.Allocator;
 const NFA = nfa_mod.NFA;
@@ -78,6 +79,31 @@ pub const LimitedError = Error || error{
 pub const StopAt = union(enum) {
     match: HalfMatch,
     stop: usize,
+};
+
+/// Where an overlapping search is between calls of
+/// `LazyDFA.searchOverlappingFwd` / `searchOverlappingRev`. Start each new
+/// search with `.{}` and pass the same state (and cache) to every call.
+/// Port of `regex-automata::hybrid::dfa::OverlappingState`.
+pub const OverlappingState = struct {
+    /// The match found by the last call; null when the search is over.
+    mat: ?HalfMatch = null,
+    /// The DFA state the search is in; null before the first call.
+    id: ?u32 = null,
+    /// The haystack position of the last transition.
+    at: usize = 0,
+    /// Index of the next pattern to report from the match state `id`;
+    /// a match state can hold several patterns.
+    next_match_index: ?usize = null,
+    /// A reverse search has taken its end-of-input transition.
+    rev_eoi: bool = false,
+    /// `Cache.clear_count` when `id` was saved. A clear between calls
+    /// (another search used the cache) invalidates `id`.
+    clear_count: u32 = 0,
+
+    pub fn getMatch(self: *const OverlappingState) ?HalfMatch {
+        return self.mat;
+    }
 };
 
 pub const BuildError = error{
@@ -244,6 +270,7 @@ pub const LazyDFA = struct {
     pub fn searchFwd(self: *const LazyDFA, cache: *Cache, input: Input, pre: ?*const Prefilter) Error!?HalfMatch {
         std.debug.assert(!self.nfa.reverse);
         const p = if (input.anchored.isAnchored() or self.nfa.always_anchored) null else pre;
+        if (p != null) cache.pre_state.begin(input.haystack, input.start());
         const hm = (try self.searchFwdImp(cache, input, p)) orelse return null;
         if (!(self.nfa.has_empty and self.nfa.utf8)) return hm;
         return self.skipSplits(cache, input, hm, true, p);
@@ -406,11 +433,15 @@ pub const LazyDFA = struct {
 
         var at = input.start();
         const end = input.end();
-        if (pre) |p| {
+        if (pre) |p| if (cache.pre_state.isEffective()) {
             // Every match starts with a literal: skip to the first one.
-            const sp = p.find(hay, .{ .start = at, .end = end }) orelse return null;
+            const sp = p.find(hay, .{ .start = at, .end = end }) orelse {
+                cache.pre_state.update(end - at);
+                return null;
+            };
+            cache.pre_state.update(sp.start - at);
             at = sp.start;
-        }
+        };
         var sid = (try self.startFwd(cache, input, at, pre != null)) orelse return null;
         if (sid & tag_dead != 0) return null;
 
@@ -434,14 +465,18 @@ pub const LazyDFA = struct {
                 } else if (sid & tag_start != 0 and mat == null) {
                     // Back at the start with nothing in progress: no match
                     // starts before the next literal.
-                    if (pre) |p| {
-                        const sp = p.find(hay, .{ .start = at, .end = end }) orelse return null;
+                    if (pre) |p| if (cache.pre_state.isEffective()) {
+                        const sp = p.find(hay, .{ .start = at, .end = end }) orelse {
+                            cache.pre_state.update(end - at);
+                            return null;
+                        };
+                        cache.pre_state.update(sp.start - at);
                         if (sp.start > at) {
                             at = sp.start;
                             sid = (try self.startFwd(cache, input, at, true)) orelse return null;
                             continue;
                         }
-                    }
+                    };
                 }
             }
             at += 1;
@@ -804,6 +839,257 @@ pub const LazyDFA = struct {
         cache.progress_start = at;
         if (saved) |s| current.* = try cache.addState(self, s);
     }
+
+    // ---- overlapping searches -------------------------------------------
+
+    /// Report the next match end of an overlapping search: every end of
+    /// every pattern, left to right, several patterns at one end in NFA
+    /// priority order. The result is in `state.mat` (null: no more). With
+    /// `MatchKind.all` that is every match end (Hyperscan's block mode);
+    /// with `leftmost_first` a match cuts the threads it has priority over,
+    /// as in Rust. `pre` works as in `searchFwd`; its effectiveness is
+    /// tracked in the cache. Port of `regex-automata::hybrid::search::
+    /// find_overlapping_fwd` and `try_search_overlapping_fwd`.
+    pub fn searchOverlappingFwd(self: *const LazyDFA, cache: *Cache, input: Input, state: *OverlappingState, pre: ?*const Prefilter) Error!void {
+        std.debug.assert(!self.nfa.reverse);
+        const p = if (input.anchored.isAnchored() or self.nfa.always_anchored) null else pre;
+        if (state.id == null and p != null) cache.pre_state.begin(input.haystack, input.start());
+        try self.overlappingFwdImp(cache, input, state, p);
+        if (!(self.nfa.has_empty and self.nfa.utf8)) return;
+        try self.skipSplitsOverlapping(cache, input, state, true, p);
+    }
+
+    /// Report the next match start of an overlapping reverse search (reverse
+    /// NFA), right to left. See `searchOverlappingFwd`. Port of
+    /// `find_overlapping_rev` and `try_search_overlapping_rev`.
+    pub fn searchOverlappingRev(self: *const LazyDFA, cache: *Cache, input: Input, state: *OverlappingState) Error!void {
+        std.debug.assert(self.nfa.reverse);
+        try self.overlappingRevImp(cache, input, state);
+        if (!(self.nfa.has_empty and self.nfa.utf8)) return;
+        try self.skipSplitsOverlapping(cache, input, state, false, null);
+    }
+
+    /// Add every pattern that matches anywhere in `input` to `set`. Stops
+    /// once every pattern is in, or after the first match when
+    /// `input.earliest` is set.
+    pub fn whichOverlappingMatches(self: *const LazyDFA, cache: *Cache, input: Input, set: *core.PatternSet, pre: ?*const Prefilter) Error!void {
+        var state: OverlappingState = .{};
+        while (true) {
+            try self.searchOverlappingFwd(cache, input, &state, pre);
+            const m = state.mat orelse return;
+            set.insert(m.pattern);
+            if (set.isFull() or input.earliest) return;
+        }
+    }
+
+    /// Empty matches must not split a codepoint: keep searching past them.
+    /// An anchored search ends at the first one, as in Rust.
+    fn skipSplitsOverlapping(self: *const LazyDFA, cache: *Cache, input: Input, state: *OverlappingState, forward: bool, pre: ?*const Prefilter) Error!void {
+        var hm = state.mat orelse return;
+        if (input.anchored.isAnchored()) {
+            if (!input.isCharBoundary(hm.offset)) state.mat = null;
+            return;
+        }
+        while (!input.isCharBoundary(hm.offset)) {
+            if (forward) try self.overlappingFwdImp(cache, input, state, pre) else try self.overlappingRevImp(cache, input, state);
+            hm = state.mat orelse return;
+        }
+    }
+
+    /// The ID saved in `state`, if the cache has not been cleared since.
+    fn resumeID(cache: *const Cache, state: *const OverlappingState) Error!?u32 {
+        const id = state.id orelse return null;
+        // The state's row is gone: the caller must restart another way.
+        if (state.clear_count != cache.clear_count) return error.GaveUp;
+        return id;
+    }
+
+    /// Nothing more can match: park the search past its end.
+    fn parkFwd(cache: *const Cache, input: Input, state: *OverlappingState) void {
+        state.id = cache.deadID();
+        state.next_match_index = null;
+        state.at = input.end() + 1;
+    }
+
+    fn overlappingFwdImp(self: *const LazyDFA, cache: *Cache, input: Input, state: *OverlappingState, pre: ?*const Prefilter) Error!void {
+        state.mat = null;
+        if (input.isDone()) return;
+        const hay = input.haystack;
+        const end = input.end();
+        defer state.clear_count = cache.clear_count;
+        var sid: u32 = undefined;
+        if (try resumeID(cache, state)) |id| {
+            if (state.next_match_index) |i| {
+                if (i < cache.matchLen(id)) {
+                    state.next_match_index = i + 1;
+                    state.mat = .{ .pattern = cache.matchPatternAt(id, i), .offset = state.at };
+                    return;
+                }
+            }
+            // Every pattern at this position is reported: move on.
+            state.at += 1;
+            if (state.at > end) return;
+            sid = id;
+        } else {
+            state.at = input.start();
+            if (pre) |p| if (cache.pre_state.isEffective()) {
+                const sp = p.find(hay, .{ .start = state.at, .end = end }) orelse {
+                    cache.pre_state.update(end - state.at);
+                    parkFwd(cache, input, state);
+                    return;
+                };
+                cache.pre_state.update(sp.start - state.at);
+                state.at = sp.start;
+            };
+            sid = (try self.startFwd(cache, input, state.at, pre != null)) orelse {
+                parkFwd(cache, input, state);
+                return;
+            };
+            state.id = sid;
+        }
+        cache.progress_start = state.at;
+        defer cache.progress_end(state.at);
+        const classes = &self.classes;
+        while (state.at < end) {
+            const prev = sid;
+            sid = cache.trans.items[(prev & offset_mask) + classes[hay[state.at]]];
+            if (sid & tag_any != 0) {
+                if (sid & tag_unknown != 0) {
+                    var cur = prev;
+                    sid = try self.computeNext(cache, &cur, .{ .byte = hay[state.at] }, state.at);
+                }
+                state.id = sid;
+                if (sid & tag_start != 0) {
+                    // Back at the start: nothing is in progress, so no match
+                    // starts before the next literal.
+                    if (pre) |p| if (cache.pre_state.isEffective()) {
+                        const sp = p.find(hay, .{ .start = state.at, .end = end }) orelse {
+                            cache.pre_state.update(end - state.at);
+                            parkFwd(cache, input, state);
+                            return;
+                        };
+                        cache.pre_state.update(sp.start - state.at);
+                        if (sp.start > state.at) {
+                            state.at = sp.start;
+                            sid = (try self.startFwd(cache, input, state.at, true)) orelse {
+                                parkFwd(cache, input, state);
+                                return;
+                            };
+                            state.id = sid;
+                            continue;
+                        }
+                    };
+                } else if (sid & tag_match != 0) {
+                    state.next_match_index = 1;
+                    state.mat = .{ .pattern = cache.matchPatternAt(sid, 0), .offset = state.at };
+                    return;
+                } else if (sid & tag_dead != 0) {
+                    state.next_match_index = null;
+                    return;
+                } else if (sid & tag_quit != 0) {
+                    return error.Quit;
+                }
+            }
+            state.at += 1;
+        }
+        // The delayed match at the end of the span.
+        const unit: Unit = if (end < hay.len) .{ .byte = hay[end] } else .eoi;
+        sid = try self.nextState(cache, sid, unit, end);
+        state.id = sid;
+        state.next_match_index = null;
+        if (sid & tag_match != 0) {
+            state.next_match_index = 1;
+            state.mat = .{ .pattern = cache.matchPatternAt(sid, 0), .offset = end };
+        } else if (sid & tag_quit != 0) {
+            return error.Quit;
+        }
+    }
+
+    fn overlappingRevImp(self: *const LazyDFA, cache: *Cache, input: Input, state: *OverlappingState) Error!void {
+        state.mat = null;
+        if (input.isDone()) return;
+        const hay = input.haystack;
+        defer state.clear_count = cache.clear_count;
+        var sid: u32 = undefined;
+        if (try resumeID(cache, state)) |id| {
+            if (state.next_match_index) |i| {
+                if (i < cache.matchLen(id)) {
+                    state.next_match_index = i + 1;
+                    // Matches are delayed one byte: inside the loop a match
+                    // state entered on the byte at `at` matches at `at + 1`;
+                    // the end-of-input one matches at `at` (the span start).
+                    const off = if (state.rev_eoi) state.at else state.at + 1;
+                    state.mat = .{ .pattern = cache.matchPatternAt(id, i), .offset = off };
+                    return;
+                }
+            }
+            if (state.rev_eoi) return;
+            if (state.at == input.start()) {
+                // Only the end-of-input transition is left.
+                state.rev_eoi = true;
+            } else {
+                state.at -= 1;
+            }
+            sid = id;
+        } else {
+            const start_kind: Start = if (input.end() == hay.len) .text else blk: {
+                const b = hay[input.end()];
+                if (self.quit_class[self.classes[b]]) return error.Quit;
+                break :blk self.start_map[b];
+            };
+            sid = (try self.startState(cache, input.anchored, start_kind)) orelse {
+                state.id = cache.deadID();
+                state.next_match_index = null;
+                state.rev_eoi = true;
+                return;
+            };
+            state.id = sid;
+            if (input.start() == input.end()) state.rev_eoi = true else state.at = input.end() - 1;
+        }
+        cache.progress_start = state.at;
+        defer cache.progress_end(state.at);
+        const classes = &self.classes;
+        while (!state.rev_eoi) {
+            const prev = sid;
+            sid = cache.trans.items[(prev & offset_mask) + classes[hay[state.at]]];
+            if (sid & tag_any != 0) {
+                if (sid & tag_unknown != 0) {
+                    var cur = prev;
+                    sid = try self.computeNext(cache, &cur, .{ .byte = hay[state.at] }, state.at);
+                }
+                state.id = sid;
+                if (sid & tag_match != 0) {
+                    state.next_match_index = 1;
+                    state.mat = .{ .pattern = cache.matchPatternAt(sid, 0), .offset = state.at + 1 };
+                    return;
+                } else if (sid & tag_dead != 0) {
+                    state.next_match_index = null;
+                    state.rev_eoi = true;
+                    return;
+                } else if (sid & tag_quit != 0) {
+                    return error.Quit;
+                }
+            }
+            if (state.at == input.start()) break;
+            state.at -= 1;
+        }
+        // The delayed match at the start of the span. `state.at` is where
+        // later patterns of this match state are reported; an empty span
+        // never set it.
+        const start = input.start();
+        state.at = start;
+        const unit: Unit = if (start > 0) .{ .byte = hay[start - 1] } else .eoi;
+        sid = try self.nextState(cache, sid, unit, start);
+        state.rev_eoi = true;
+        state.id = sid;
+        state.next_match_index = null;
+        if (sid & tag_match != 0) {
+            state.next_match_index = 1;
+            state.mat = .{ .pattern = cache.matchPatternAt(sid, 0), .offset = start };
+        } else if (sid & tag_quit != 0) {
+            return error.Quit;
+        }
+    }
 };
 
 fn absDiff(a: usize, b: usize) usize {
@@ -893,6 +1179,9 @@ pub const Cache = struct {
     bytes_searched: usize = 0,
     progress_start: usize = 0,
     stride2: u5,
+    /// Whether the prefix prefilter still pays off in the current search
+    /// (see `PrefilterState`). Per search, so it lives here.
+    pre_state: PrefilterState = .{},
 
     fn init(gpa: Allocator, dfa: *const LazyDFA) Allocator.Error!Cache {
         const n = dfa.nfa.states.len;
@@ -968,6 +1257,19 @@ pub const Cache = struct {
 
     fn setTransition(self: *Cache, from: u32, class: usize, to: u32) void {
         self.trans.items[(from & offset_mask) + class] = to;
+    }
+
+    /// How many patterns match in match state `sid`.
+    fn matchLen(self: *const Cache, sid: u32) usize {
+        if (sid & tag_match == 0) return 0;
+        const repr = self.states.items[(sid & offset_mask) >> self.stride2];
+        return std.mem.readInt(u32, repr[9..13], .little);
+    }
+
+    /// The `i`th pattern of match state `sid`, in NFA priority order.
+    fn matchPatternAt(self: *const Cache, sid: u32, i: usize) PatternID {
+        const view = StateView.init(self.states.items[(sid & offset_mask) >> self.stride2]);
+        return std.mem.readInt(u32, view.pids[4 * i ..][0..4], .little);
     }
 
     fn matchPattern(self: *const Cache, sid: u32) PatternID {
